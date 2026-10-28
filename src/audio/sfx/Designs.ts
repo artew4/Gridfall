@@ -290,6 +290,18 @@ const SPLINTER: Design = (r, sr) => {
   return finish(o, sr, 0.85);
 };
 
+/** 94.0: sheet steel tearing: a bang on the panel, its ring, a short screech, the rattle of it settling. */
+const TEAR: Design = (r, sr) => {
+  const o = secs(0.9, sr);
+  nz(o, r, sr, 0, 0.03, 1.0, { type: 'bandpass', f: 2400, q: 0.8 }, { a: 0.0003, t60: 0.03 }, 'white', 1.4);
+  ring(o, r, sr, 0, r.range(420, 560), [1, 1.73, 2.61, 3.9], 0.6, 0.35);
+  const g = sweep(Math.ceil(0.25 * sr), 1900 * r.range(0.9, 1.1), 1200, 0.25, sr);
+  env(g, 0.01, 0.2, sr, 0.05);
+  mix(o, g, 0.02, 0.14, sr);
+  grains(o, r, sr, { n: 30, at: 0.05, spread: 0.5, fLo: 1500, fHi: 5200, amp: 0.2, len: 4 });
+  return finish(o, sr, 0.85);
+};
+
 /** 93.0: a span of masonry coming down: a long roar, the ground's thud, bricks raining for two seconds. */
 const COLLAPSE: Design = (r, sr) => {
   const o = secs(3.2, sr);
@@ -349,4 +361,5 @@ export const DESIGNS: [string, number, Design][] = [
   ['tower_fall', 2, TOWER_FALL],
   ['tower_crash', 2, TOWER_CRASH],
   ['splinter', 4, SPLINTER],
+  ['tear', 4, TEAR],
 ];

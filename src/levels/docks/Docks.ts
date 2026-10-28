@@ -17,6 +17,9 @@ import { Dresser, militaryMats } from '../../world/Dress';
 import { propKits } from '../../entities/weapons/models';
 import { BARGES, BASE, CAB, CONT, CRANE_STAIR, DECK, DEPOT, DRAINS, END_Z, EXITS, HALL, MAZE, QG, QUAY_WALLS, QUAY_X, TOWER, WEST_X, WH, lanesOf, mz, spawnsOf, stackColor, zoneAt } from './DocksLayout';
 import type { Zone } from '../Level';
+import type { Destruction } from '../../world/Destruction';
+import type { Collapse } from '../../world/Collapse';
+import type { PropKind, Props } from '../../world/Props';
 
 /*
   Builds Neon Docks (see DocksLayout.ts for the plan). Rules applied (3.3, docs/LEVELS.md):
@@ -27,7 +30,21 @@ import type { Zone } from '../Level';
      only things near it are lower than 1 m or ≥ 6 m away). A drown volume backs it up (DocksLevel);
    - gaps are under 0.3 m or over 1 m;
    - low cover that may be vaulted (jersey barriers, pallets, crates ≤ 1.05 m) is flagged `vault`.
+
+  94.0 (docs/DESTRUCTION_PLAN.md, step 5): what breaks, given the game's `breaks`: the warehouse's
+  cladding and the foreman's office (sheet steel: Destruction), the pallet racks (they go over:
+  Collapse), the floor's and the quay's crates, pallets and barriers (whole: Props). The containers,
+  the decks, the stairs and the boundaries stand.
 */
+
+/** 94.0: the warehouse's cladding breaks up to here (m): the signs over it and the catwalks behind it stay put. */
+export const SHEET_TOP = 3.2;
+/** 94.0: the game's breakers (none in tests that build the map alone). */
+export interface DocksBreaks {
+  wreck: Destruction;
+  towers: Collapse;
+  props: Props;
+}
 
 export interface DocksResult {
   nav: { nodes: THREE.Vector3[]; links: [number, number][]; drops: [number, number][]; slope: number };
@@ -50,7 +67,7 @@ export interface DocksResult {
 
 const v = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
 
-export function buildDocks(scene: THREE.Scene, col: CollisionWorld, glows: Glows, time: { value: number }, fog: THREE.FogExp2): DocksResult {
+export function buildDocks(scene: THREE.Scene, col: CollisionWorld, glows: Glows, time: { value: number }, fog: THREE.FogExp2, breaks: DocksBreaks | null = null): DocksResult {
   const b = new StaticBuilder();
   const std = (map: THREE.Texture | null, color: number | string, rough = 0.8, metal = 0, env = 0.6) =>
     new THREE.MeshStandardMaterial({ map, color, roughness: rough, metalness: metal, envMapIntensity: env });
@@ -119,6 +136,17 @@ export function buildDocks(scene: THREE.Scene, col: CollisionWorld, glows: Glows
   };
   /** Waist-high cover a body can vault (≤ 1.05 m). */
   const vault2 = (x0: number, z0: number, x1: number, z1: number, h: number, mat: THREE.Material, surface: Collider['surface'] = 'concrete') => {
+    // 94.0: crates, pallets and barriers break whole (drawn into their own builder, dressed the same).
+    const kind: PropKind | null = mat === m.jersey ? 'jersey' : mat === m.crate || mat === m.pallet ? 'crate' : null;
+    if (breaks && kind) {
+      for (const [a, c] of [[z0, z1], [-z1, -z0]])
+        breaks.props.add(x0, 0, a, x1, h, c, kind, surface, (pb) => {
+          const draw = () => pb.add(worldBox(x1 - x0, h, c - a, 1), mat, (x0 + x1) / 2, h / 2, (a + c) / 2);
+          if (dress) dress.into(pb, draw);
+          else draw();
+        }, { vault: h <= 1.05 });
+      return;
+    }
     for (const c of solid2(x0, 0, z0, x1, h, z1, mat, surface, 1)) c.vault = h <= 1.05;
   };
   const cyl = (x: number, z: number, r: number, y0: number, h: number, mat: THREE.Material, surface: Collider['surface'] = 'metal', seg = 14) => {
@@ -215,26 +243,39 @@ export function buildDocks(scene: THREE.Scene, col: CollisionWorld, glows: Glows
     };
     for (const flip of [false, true]) {
       const za = flip ? -z1 : z0, zb = flip ? -z0 : z1;
-      col.add(x0, 0, za, x1, h, zb, 'metal').ray = false;
+      const cols = [col.add(x0, 0, za, x1, h, zb, 'metal')];
+      cols[0].ray = false;
       const zc = (za + zb) / 2, d = zb - za;
       const bays = Math.max(1, Math.round((x1 - x0) / 2.7));
-      for (let i = 0; i <= bays; i++) {
-        const x = Math.min(x1 - 0.06, Math.max(x0 + 0.06, x0 + ((x1 - x0) * i) / bays));
-        if (!dress?.place('rack_frame', new THREE.Matrix4().compose(new THREE.Vector3(x, 0, zc), new THREE.Quaternion(), new THREE.Vector3(1, h, d)), port)) b.add(new THREE.BoxGeometry(0.1, h, d), m.paint, x, h / 2, zc);
-        see(x - 0.05, 0, za, x + 0.05, h, zb);
-      }
-      for (const y of [0.12, 1.5, h - 0.06]) {
-        if (!dress?.place('rack_beam', new THREE.Matrix4().compose(new THREE.Vector3((x0 + x1) / 2, y - 0.05, zc), new THREE.Quaternion(), new THREE.Vector3(x1 - x0, 1, d - 0.02)), port)) b.add(new THREE.BoxGeometry(x1 - x0, 0.1, d - 0.02), m.paint, (x0 + x1) / 2, y, zc);
-        see(x0, y - 0.05, za + 0.01, x1, y + 0.05, zb - 0.01);
-      }
-      for (let i = 0; i < bays; i++) {
-        const a = x0 + ((x1 - x0) * i) / bays + 0.14, c = x0 + ((x1 - x0) * (i + 1)) / bays - 0.14;
-        b.add(worldBox(c - a, 1.2, d - 0.08, 1.2), i % 2 ? m.crate : m.pallet, (a + c) / 2, 0.17 + 0.6, zc);
-        see(a, 0.17, za + 0.04, c, 1.37, zb - 0.04);
-        const w = (c - a) * (i % 3 ? 0.9 : 0.6);
-        b.add(worldBox(w, 1.1, d - 0.08, 1.1), i % 2 ? m.pallet : m.crate, (a + c) / 2, 1.55 + 0.55, zc);
-        see((a + c) / 2 - w / 2, 1.55, za + 0.04, (a + c) / 2 + w / 2, 2.65, zb - 0.04);
-      }
+      // 94.0: with the game's breakers a rack is drawn apart (its frame, its goods) and goes over.
+      const frame = breaks ? new StaticBuilder() : b, goods = breaks ? new StaticBuilder() : b;
+      const into = (pb: StaticBuilder, fn: () => void) => (pb !== b && dress ? dress.into(pb, fn) : fn());
+      const seen = (ax: number, ay: number, az: number, bx: number, by: number, bz: number) => {
+        see(ax, ay, az, bx, by, bz);
+        cols.push(col.colliders[col.colliders.length - 1]);
+      };
+      into(frame, () => {
+        for (let i = 0; i <= bays; i++) {
+          const x = Math.min(x1 - 0.06, Math.max(x0 + 0.06, x0 + ((x1 - x0) * i) / bays));
+          if (!dress?.place('rack_frame', new THREE.Matrix4().compose(new THREE.Vector3(x, 0, zc), new THREE.Quaternion(), new THREE.Vector3(1, h, d)), port)) frame.add(new THREE.BoxGeometry(0.1, h, d), m.paint, x, h / 2, zc);
+          seen(x - 0.05, 0, za, x + 0.05, h, zb);
+        }
+        for (const y of [0.12, 1.5, h - 0.06]) {
+          if (!dress?.place('rack_beam', new THREE.Matrix4().compose(new THREE.Vector3((x0 + x1) / 2, y - 0.05, zc), new THREE.Quaternion(), new THREE.Vector3(x1 - x0, 1, d - 0.02)), port)) frame.add(new THREE.BoxGeometry(x1 - x0, 0.1, d - 0.02), m.paint, (x0 + x1) / 2, y, zc);
+          seen(x0, y - 0.05, za + 0.01, x1, y + 0.05, zb - 0.01);
+        }
+      });
+      into(goods, () => {
+        for (let i = 0; i < bays; i++) {
+          const a = x0 + ((x1 - x0) * i) / bays + 0.14, c = x0 + ((x1 - x0) * (i + 1)) / bays - 0.14;
+          goods.add(worldBox(c - a, 1.2, d - 0.08, 1.2), i % 2 ? m.crate : m.pallet, (a + c) / 2, 0.17 + 0.6, zc);
+          seen(a, 0.17, za + 0.04, c, 1.37, zb - 0.04);
+          const w = (c - a) * (i % 3 ? 0.9 : 0.6);
+          goods.add(worldBox(w, 1.1, d - 0.08, 1.1), i % 2 ? m.pallet : m.crate, (a + c) / 2, 1.55 + 0.55, zc);
+          seen((a + c) / 2 - w / 2, 1.55, za + 0.04, (a + c) / 2 + w / 2, 2.65, zb - 0.04);
+        }
+      });
+      if (breaks) breaks.towers.addRack(x0, 0, za, x1, h, zb, frame, goods, cols);
     }
   }
   /**
@@ -244,13 +285,16 @@ export function buildDocks(scene: THREE.Scene, col: CollisionWorld, glows: Glows
    */
   function office() {
     const O = HALL.office, t = 0.2, top = DECK - 0.25, dw = 1.4;
+    // 94.0: its sheet walls tear (hung from the bridge over it).
+    const sheet = (x0: number, y0: number, z0: number, x1: number, y1: number, z1: number) =>
+      breaks ? breaks.wreck.add(x0, y0, z0, x1, y1, z1, m.wall, 'sheet', 'metal', { tile: 3, hangs: true }) : solid(x0, y0, z0, x1, y1, z1, m.wall, 'metal', 3);
     for (const [a, c] of [[O.z0, O.z0 + t], [O.z1 - t, O.z1]]) {
-      solid(O.x0, 0, a, -3 - dw / 2, top, c, m.wall, 'metal', 3);
-      solid(-3 + dw / 2, 0, a, 3 - dw / 2, top, c, m.wall, 'metal', 3);
-      solid(3 + dw / 2, 0, a, O.x1, top, c, m.wall, 'metal', 3);
-      for (const x of [-3, 3]) solid(x - dw / 2, 2.3, a, x + dw / 2, top, c, m.wall, 'metal', 3);
+      sheet(O.x0, 0, a, -3 - dw / 2, top, c);
+      sheet(-3 + dw / 2, 0, a, 3 - dw / 2, top, c);
+      sheet(3 + dw / 2, 0, a, O.x1, top, c);
+      for (const x of [-3, 3]) sheet(x - dw / 2, 2.3, a, x + dw / 2, top, c);
     }
-    for (const [a, c] of [[O.x0, O.x0 + t], [O.x1 - t, O.x1]]) solid(a, 0, O.z0 + t, c, top, O.z1 - t, m.wall, 'metal', 3);
+    for (const [a, c] of [[O.x0, O.x0 + t], [O.x1 - t, O.x1]]) sheet(a, 0, O.z0 + t, c, top, O.z1 - t);
     // Filing cabinets along both short walls.
     for (const [a, c] of [[O.x0 + t, O.x0 + 0.7], [O.x1 - 0.7, O.x1 - t]]) solid(a, 0, O.z0 + t, c, 1.8, O.z1 - t, m.darkMetal, 'metal', 1);
     const lamp = new THREE.Mesh(new THREE.BoxGeometry(1.2, 0.08, 0.3), m.warm);
@@ -266,6 +310,16 @@ export function buildDocks(scene: THREE.Scene, col: CollisionWorld, glows: Glows
   const wall = (alongX: boolean, a0: number, a1: number, c0: number, c1: number, h: number, mat: THREE.Material, openings: Opening[]) => {
     const piece = (p0: number, p1: number, y0: number, y1: number, mt: THREE.Material) => {
       if (p1 - p0 < 0.01 || y1 - y0 < 0.01) return;
+      // 94.0: the cladding tears up to SHEET_TOP (hung from what stands over it); above, where the
+      // signs hang and the catwalks run behind it, it stands.
+      if (breaks && y0 < SHEET_TOP - 0.1) {
+        const top = Math.min(y1, SHEET_TOP);
+        const opts = { tile: 3, hangs: y1 > top + 0.01 || y1 >= h - 0.01 };
+        if (alongX) breaks.wreck.add(p0, y0, c0, p1, top, c1, mt, 'sheet', 'metal', opts);
+        else breaks.wreck.add(c0, y0, p0, c1, top, p1, mt, 'sheet', 'metal', opts);
+        if (top >= y1 - 0.01) return;
+        y0 = top;
+      }
       if (alongX) solid(p0, y0, c0, p1, y1, c1, mt, 'metal', 3);
       else solid(c0, y0, p0, c1, y1, p1, mt, 'metal', 3);
     };
@@ -796,6 +850,9 @@ export function buildDocks(scene: THREE.Scene, col: CollisionWorld, glows: Glows
   spill.gain.value.set(12, 5);
   for (const mat of [ground, whFloor]) spill.apply(mat);
   const signPool: SignCatch[] = neon.map((g) => ({ pos: g.pos.clone(), colour: g.color, glow: g, intensity: 10 }));
+  // 94.0: the breakable props merged (before the dresser's shadow pass over the scene).
+  breaks?.props.build();
+  breaks?.wreck.build();
   dress?.finish(scene);
   if (dress) (globalThis as unknown as { __dress?: unknown }).__dress = dress.stats;
   b.build(scene);

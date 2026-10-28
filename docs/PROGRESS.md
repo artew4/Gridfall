@@ -3490,6 +3490,17 @@ Branch `feature/collapse-93.0`, from `feature/bots-destruction-92.0` @ `f93827b`
 - Tests 694 (+8, `collapse93.test.ts`); the `collapse` sound started its thump 50 ms in (the bank's 20 ms rule): at once.
 - Human playtest: a span coming down (too easy? too rare?); a tower falling on someone; the heaps as cover; frames when much has come down.
 
+## 94.0: Destruction, step 5: the docks break (Neon Docks)
+
+Branch `feature/docks-94.0`, from `main` @ `6714685` (87.0–93.0 merged).
+
+- `KINDS.sheet`: corrugated steel (80 a cell, rounds × 0.3, a blast × 1.8: a rocket's hole over half as wide again as brick's; 15% of its volume left as rubble), its `tear` sound (a bang on the panel, its ring, a short screech), its chunks flat torn panels, grey dust. The warehouse's walls break up to `SHEET_TOP` (3.2 m), hung from what stands over them: above, the neon signs and the catwalks behind the wall stay put (a hole never lets you off a catwalk). The foreman's office walls tear whole (hung from the bridge). 46 pieces.
+- `Props.ts`: props that break whole: drawn by the map into a builder of their own (`Dresser.into`: the kit's models the same), merged per material across every prop, one broken hidden by collapsing its vertices; `crate` (160, rounds × 0.6, blasts × 6: a frag a metre off) and `jersey` (300, rounds × 0.06; right by a blast twice its power: a frag at its foot cracks it, two or a rocket break it). On the docks the floor's and the quay's crates, pallets and barriers (16). Broken: board or concrete chunks, a low heap of its volume (crates 30%, barriers 55%), dust, the splinter or the crumble; the bots' maps and cover follow (the 92.0 edits), the bots behind it move.
+- `Collapse.addRack`: a pallet rack goes over like a tower (180 health, 1 s), drawn by the map apart (its frame, its goods: the kit's uprights, beams and cartons), its own colliders (the body box and the sight boxes) removed as it falls and the same ones put back; its goods fly off all along it (`shed` by kind: cartons, not boards) and its wreck is lower than a tower's (a strip to vault), cartons over the steel. `CollisionWorld.restore`, `StaticBuilder.take`.
+- Checked live (GPU): a rocket at the south hall rack: it fell across its depth, 84 heaps to 0.59 m (all vaulted), 4 links cut, 23 vault links; two rockets at the west cladding: 63 cells, a hole through to the alley; a frag at the office wall; a crate broken by 8 rifle rounds. World check: reachability unchanged (98234 standable, 52158 reachable), no issues. Draws +40–50 in view (the racks, the props), frames unchanged. Self-play 240 s: 11 bot rockets and 16 frags, all in the maze, on the quay and on the catwalks: nothing broke (the bots' rounds dent the cladding, 125 hits in 120 s, and never open it: their damage × 10 is ~7 a round); what breaks on the docks is broken by the player and the rockets at the walls targets hide behind.
+- Tests 699 (+5, `docks94.test.ts`).
+- Human playtest: the hall after a few rockets (holes, the racks down, the heaps); the cladding's look torn; a crate's and a barrier's breaking; frames in the hall.
+
 ## Next
 Human playtest:
 - 86.0 items: Neon Docks: the neon's light on the apron by the warehouse ends, the signs in the puddles, the dying tube, the manhole steam (in a sightline?), the oil.

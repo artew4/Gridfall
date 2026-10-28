@@ -1122,9 +1122,10 @@ export class AudioEngine {
   }
 
   /** 91.0: a wall's cell giving way (`falling`: a cut-off piece dropping, louder). */
-  crumble(pos: V3, sound: 'masonry' | 'wood', falling: boolean) {
+  crumble(pos: V3, sound: 'masonry' | 'wood' | 'metal', falling: boolean) {
     if (!this.started) return;
-    const key = sound === 'wood' ? 'splinter' : 'crumble';
+    // 94.0: sheet steel tears.
+    const key = sound === 'wood' ? 'splinter' : sound === 'metal' ? 'tear' : 'crumble';
     if (this.sample(key, pos, 0.5, falling ? 1.0 : 0.7, this.sfx, 0.1)) return;
     this.burst(this.out(pos, 0.5), this.brown, 'lowpass', 1200, 0.7, 0.5, 0.003, 0.3);
   }

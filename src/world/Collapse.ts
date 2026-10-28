@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type { Collider, CollisionWorld } from './Collision';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { breachDamage, type BreachSpec } from './Destruction';
+import type { StaticBuilder } from './Builder';
 
 /*
   93.0, the big set pieces (docs/DESTRUCTION_PLAN.md, step 4): Old Port's shipwright scaffold towers.
@@ -11,16 +12,25 @@ import { breachDamage, type BreachSpec } from './Destruction';
   flying off as it goes; on the ground it is gone, and what it was lies along where it fell (rubble:
   a low wreck of steel and boards to vault or hide behind). Its collider leaves the moment it starts to
   fall. An authored animation, not physics: it never stops on something or lands on anyone.
+
+  94.0: a pallet rack goes over the same way (the docks' warehouse): drawn by the map (its kit's
+  uprights and beams, its goods apart), its colliders the map's; the goods fly off as it tips.
 */
 
 export const TOWER = { hp: 260, fall: 1.25, maxTilt: Math.PI / 2 - 0.08 };
+/** 94.0: a pallet rack: weaker than a tower (two frags by it, a rocket), quicker over (shorter). */
+export const RACK = { hp: 180, fall: 1.0 };
+
+export type TowerKind = 'scaffold' | 'rack';
 
 interface Tower {
   min: THREE.Vector3;
   max: THREE.Vector3;
   group: THREE.Group;
   pivot: THREE.Group;
-  col: Collider;
+  /** Its colliders (removed as it falls, the same ones put back). */
+  cols: Collider[];
+  kind: TowerKind;
   hp: number;
   /** Falling: seconds since it began; its axis and direction (unit, flat); done. */
   t: number;
@@ -33,10 +43,10 @@ interface Tower {
 export interface CollapseHooks {
   /** It began to fall (where, the way). */
   falling(at: THREE.Vector3, dir: THREE.Vector3): void;
-  /** A board came off at `p`, thrown at `vel`. */
-  shed(p: THREE.Vector3, vel: THREE.Vector3): void;
+  /** A board (a rack's: goods) came off at `p`, thrown at `vel`. */
+  shed(p: THREE.Vector3, vel: THREE.Vector3, kind: TowerKind): void;
   /** It hit the ground: what it was, laid along `from` → `to` (its foot to where its top came down), on `floor`. */
-  landed(from: THREE.Vector3, to: THREE.Vector3, width: number, height: number): void;
+  landed(from: THREE.Vector3, to: THREE.Vector3, width: number, height: number, kind: TowerKind): void;
   changed(): void;
 }
 
@@ -89,8 +99,36 @@ export class Collapse {
     // The frame's middle at its foot's middle (the pivot moves to an edge when it falls).
     group.position.set((x0 + x1) / 2, y0, (z0 + z1) / 2);
     this.scene.add(group);
-    this.towers.push({ min, max, group, pivot, col, hp: TOWER.hp, t: 0, dir: new THREE.Vector3(), axis: new THREE.Vector3(), state: 'up', boardsShed: 0 });
+    this.towers.push({ min, max, group, pivot, cols: [col], kind: 'scaffold', hp: TOWER.hp, t: 0, dir: new THREE.Vector3(), axis: new THREE.Vector3(), state: 'up', boardsShed: 0 });
     return col;
+  }
+
+  /**
+   * 94.0: a rack over the box, drawn by the map: `frame` (what stays on it) and `goods` (what flies
+   * off), both in world space; `cols` the colliders the map gave it.
+   */
+  addRack(x0: number, y0: number, z0: number, x1: number, y1: number, z1: number, frame: StaticBuilder, goods: StaticBuilder, cols: Collider[]) {
+    const group = new THREE.Group();
+    const pivot = new THREE.Group();
+    group.add(pivot);
+    group.position.set((x0 + x1) / 2, y0, (z0 + z1) / 2);
+    for (const [b, board] of [[frame, false], [goods, true]] as const) {
+      // Built in world space under a holder taken back to the group's origin.
+      const holder = new THREE.Group();
+      holder.position.copy(group.position).negate();
+      b.build(holder);
+      for (const c of holder.children) {
+        const mesh = c as THREE.Mesh;
+        mesh.castShadow = mesh.receiveShadow = true;
+        mesh.matrixAutoUpdate = true;
+        c.userData.board = board;
+      }
+      holder.userData.board = board;
+      holder.userData.levels = 2;
+      pivot.add(holder);
+    }
+    this.scene.add(group);
+    this.towers.push({ min: new THREE.Vector3(x0, y0, z0), max: new THREE.Vector3(x1, y1, z1), group, pivot, cols, kind: 'rack', hp: RACK.hp, t: 0, dir: new THREE.Vector3(), axis: new THREE.Vector3(), state: 'up', boardsShed: 0 });
   }
 
   /** A blast at `at`: every standing tower in its reach worn down; one at none goes over, away from it. */
@@ -122,7 +160,7 @@ export class Collapse {
     const half = (dir.x !== 0 ? w : d) / 2;
     tw.group.position.addScaledVector(dir, half);
     tw.pivot.position.addScaledVector(dir, -half);
-    this.col.remove(tw.col);
+    for (const c of tw.cols) this.col.remove(c);
     this.hooks.falling(new THREE.Vector3(cx, tw.min.y, cz), dir.clone());
     this.hooks.changed();
   }
@@ -131,7 +169,7 @@ export class Collapse {
     for (const tw of this.towers) {
       if (tw.state !== 'falling') continue;
       tw.t += dt;
-      const k = Math.min(1, tw.t / TOWER.fall);
+      const k = Math.min(1, tw.t / (tw.kind === 'rack' ? RACK.fall : TOWER.fall));
       // Slow off its foot, then fast: an angle under gravity (k²).
       const a = TOWER.maxTilt * k * k;
       tw.group.quaternion.setFromAxisAngle(tw.axis, -a);
@@ -140,12 +178,16 @@ export class Collapse {
       if (boards.visible && k > 0.35) {
         boards.visible = false;
         const n = boards.userData.levels as number;
-        const h = tw.max.y - tw.min.y;
-        for (let i = 0; i < n * 2; i++) {
+        // A rack's goods all along it (a box a metre and a half), a tower's boards up its middle.
+        const long = tw.kind === 'rack' ? Math.max(tw.max.x - tw.min.x, tw.max.z - tw.min.z) : 0.6;
+        const each = tw.kind === 'rack' ? Math.max(2, Math.round(long / 1.5)) : 2;
+        for (let i = 0; i < n * each; i++) {
           // Up the tilted frame: a point at its height `y` along it.
-          const y = (0.15 + 1.5 * Math.floor(i / 2)) / h;
-          tw.pivot.localToWorld(_p.set((Math.random() - 0.5) * 0.6, y * h, (Math.random() - 0.5) * 0.6));
-          this.hooks.shed(_p.clone(), _q.copy(tw.dir).multiplyScalar(2 + Math.random() * 4).setY(1 + Math.random() * 2).clone());
+          const lv = Math.floor(i / each);
+          const y = tw.kind === 'rack' ? 0.8 + 1.3 * lv : 0.15 + 1.5 * lv;
+          const a = (Math.random() - 0.5) * long, c = (Math.random() - 0.5) * 0.6;
+          tw.pivot.localToWorld(tw.dir.x !== 0 ? _p.set(c, y, a) : _p.set(a, y, c));
+          this.hooks.shed(_p.clone(), _q.copy(tw.dir).multiplyScalar(2 + Math.random() * 4).setY(1 + Math.random() * 2).clone(), tw.kind);
         }
         tw.boardsShed = n;
       }
@@ -155,7 +197,7 @@ export class Collapse {
         const foot = tw.group.position.clone();
         const h = tw.max.y - tw.min.y;
         const span = (tw.dir.x !== 0 ? tw.max.z - tw.min.z : tw.max.x - tw.min.x);
-        this.hooks.landed(foot, foot.clone().addScaledVector(tw.dir, h * 0.95), span, Math.min(tw.max.x - tw.min.x, tw.max.z - tw.min.z));
+        this.hooks.landed(foot, foot.clone().addScaledVector(tw.dir, h * 0.95), span, Math.min(tw.max.x - tw.min.x, tw.max.z - tw.min.z), tw.kind);
         this.hooks.changed();
       }
     }
@@ -166,14 +208,14 @@ export class Collapse {
     for (const tw of this.towers) {
       if (tw.state === 'up') continue;
       tw.state = 'up';
-      tw.hp = TOWER.hp;
+      tw.hp = tw.kind === 'rack' ? RACK.hp : TOWER.hp;
       tw.group.visible = true;
       tw.group.quaternion.identity();
       tw.group.position.set((tw.min.x + tw.max.x) / 2, tw.min.y, (tw.min.z + tw.max.z) / 2);
       tw.pivot.position.set(0, 0, 0);
       for (const c of tw.pivot.children) c.visible = true;
       tw.boardsShed = 0;
-      tw.col = this.col.add(tw.min.x, tw.min.y, tw.min.z, tw.max.x, tw.max.y, tw.max.z, 'metal');
+      for (const c of tw.cols) this.col.restore(c);
     }
     this.stats.fallen = 0;
   }
