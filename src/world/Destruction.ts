@@ -22,7 +22,8 @@ import { StaticBuilder } from './Builder';
   reads the same whole and broken). The chunks are `Debris` (simple physics, then rubble that sinks).
 */
 
-export type WallKind = 'brick' | 'concrete' | 'wood';
+/** 94.0: `sheet`, corrugated steel cladding (the docks' warehouse): rounds hole it slowly, a blast tears it wide. */
+export type WallKind = 'brick' | 'concrete' | 'wood' | 'sheet';
 
 export interface KindSpec {
   /** A cell's health. */
@@ -31,7 +32,10 @@ export interface KindSpec {
   round: number;
   /** The chunks' colour (linear-ish sRGB hex) and the sound of its breaking. */
   colour: number;
-  sound: 'masonry' | 'wood';
+  sound: 'masonry' | 'wood' | 'metal';
+  /** 94.0: a blast's bite × this; the share of a cell's volume left as rubble. */
+  blast: number;
+  bulk: number;
 }
 
 /**
@@ -41,9 +45,10 @@ export interface KindSpec {
 export const SLUMP = { wide: 3, foot: 0.35, time: 0.7 };
 
 export const KINDS: Record<WallKind, KindSpec> = {
-  brick: { hp: 100, round: 0.45, colour: 0x8b5a43, sound: 'masonry' },
-  concrete: { hp: 150, round: 0.3, colour: 0xb8b1a3, sound: 'masonry' },
-  wood: { hp: 30, round: 0.9, colour: 0x8a6a48, sound: 'wood' },
+  brick: { hp: 100, round: 0.45, colour: 0x8b5a43, sound: 'masonry', blast: 1, bulk: 1 },
+  concrete: { hp: 150, round: 0.3, colour: 0xb8b1a3, sound: 'masonry', blast: 1, bulk: 1 },
+  wood: { hp: 30, round: 0.9, colour: 0x8a6a48, sound: 'wood', blast: 2.5, bulk: 0.6 },
+  sheet: { hp: 80, round: 0.3, colour: 0x7b838b, sound: 'metal', blast: 1.8, bulk: 0.15 },
 };
 
 /** A blast's bite out of a wall: every cell within `breach` m broken, `power` falling (squared) to nothing at `crack`. */
@@ -325,13 +330,13 @@ export class Destruction {
     this.hurt(piece, hits);
   }
 
-  /** A blast at `at`: every piece in reach bitten into (`s`; wood takes it 2.5× over). */
+  /** A blast at `at`: every piece in reach bitten into (`s`; wood and sheet take it over: KINDS.blast). */
   blast(at: THREE.Vector3, s: BreachSpec) {
     for (const piece of this.pieces) {
       // Its box within reach?
       _q.set(THREE.MathUtils.clamp(at.x, piece.min.x, piece.max.x), THREE.MathUtils.clamp(at.y, piece.min.y, piece.max.y), THREE.MathUtils.clamp(at.z, piece.min.z, piece.max.z));
       if (_q.distanceTo(at) >= s.crack) continue;
-      const k = piece.kind === 'wood' ? 2.5 : 1;
+      const k = KINDS[piece.kind].blast;
       const hits: [number, number][] = [];
       // (The cells near enough: from the box's own grid, every cell of a whole piece is only a few hundred.)
       for (let i = 0; i < piece.nu * piece.nv; i++) {
@@ -454,7 +459,7 @@ export class Destruction {
     const a = piece.cells!.geometry.attributes.position.array as Float32Array;
     a.fill(0, i * BOX_V * 3, (i + 1) * BOX_V * 3);
     // Its rubble: a falling cell lands nearly whole (bulked up), a blasted one mostly flies off as dust.
-    const vol = piece.cu * piece.cv * (piece.max[piece.t] - piece.min[piece.t]) * (falling ? 0.85 : 0.3);
+    const vol = piece.cu * piece.cv * (piece.max[piece.t] - piece.min[piece.t]) * (falling ? 0.85 : 0.3) * KINDS[piece.kind].bulk;
     this.hooks.broke(this.centre(piece, i, _p).clone(), piece.kind, Math.min(piece.cu, piece.cv), falling, piece.t, vol);
   }
 

@@ -26,7 +26,8 @@ import { RAM_LAUNCHER } from '../entities/weapons/rpg';
 import { Destruction, KINDS } from '../world/Destruction';
 import { Debris } from '../world/Debris';
 import { Rubble } from '../world/Rubble';
-import { Collapse } from '../world/Collapse';
+import { Collapse, type TowerKind } from '../world/Collapse';
+import { PROPS, Props, type PropKind } from '../world/Props';
 import { addRubbleCover, dropCover } from '../enemies/tactics/CoverSpots';
 import { ArenaGunner, isArenaBot } from '../enemies/arena/ArenaBots';
 import { ROCKET_AI } from '../enemies/arena/DeathmatchAI';
@@ -116,6 +117,8 @@ const _v3b = new THREE.Vector3();
 /** 93.0: the towers' boards and steel as rubble and debris. */
 const PLANK = 0x9a7a58;
 const STEEL_WRECK = 0x6f7478;
+/** 94.0: a rack's goods (cartons and crates) as debris. */
+const CARGO = [0x8a6a48, 0x6d5a42, 0xa48d68];
 /** 92.0: a bot takes a launcher passing this close (m). */
 const BOT_PICKUP = 2.2;
 export const MAX_NADES = 2;
@@ -214,6 +217,8 @@ export class Game {
   /** 93.0: the heaps what came down left, and the scaffold towers that come down. */
   rubble!: Rubble;
   collapse!: Collapse;
+  /** 94.0: crates and barriers that break whole. */
+  props!: Props;
   private worldChanged = false;
   /** 92.0: where walls broke since the bots' maps were last brought up to date, and when to do it. */
   private edits: THREE.Vector3[] = [];
@@ -446,8 +451,15 @@ export class Game {
     });
     this.collapse = new Collapse(s, this.col, {
       falling: (p) => this.audio.towerFall(p),
-      shed: (p, vel) => this.debris.throw(p, vel, 0, PLANK, _v3b.set(rand(1.1, 1.6), 0.05, rand(0.22, 0.3))),
-      landed: (from, to, width) => this.towerLanded(from, to, width),
+      shed: (p, vel, kind) =>
+        kind === 'rack'
+          ? this.debris.throw(p, vel, 0, CARGO[Math.floor(Math.random() * CARGO.length)], _v3b.set(rand(0.5, 1.1), rand(0.4, 0.9), rand(0.5, 1)))
+          : this.debris.throw(p, vel, 0, PLANK, _v3b.set(rand(1.1, 1.6), 0.05, rand(0.22, 0.3))),
+      landed: (from, to, width, _h, kind) => this.towerLanded(from, to, width, kind),
+      changed: () => (this.worldChanged = true),
+    });
+    this.props = new Props(s, this.col, {
+      broke: (p, size, kind) => this.propBroke(p, size, kind),
       changed: () => (this.worldChanged = true),
     });
     this.weapon.setLights(null);
@@ -500,6 +512,7 @@ export class Game {
       breach: (at, b) => {
         this.destruction.blast(at, b);
         this.collapse.blast(at, b);
+        this.props.blast(at, b);
       },
       felt: (d) => {
         const k = Math.max(0, 1 - d / 22);
@@ -1127,6 +1140,7 @@ export class Game {
     if (!fromCheckpoint) {
       this.destruction.reset();
       this.collapse.reset();
+      this.props.reset();
       this.rubble.clear();
       this.debris.clear();
       // 92.0: and the bots' maps of them (in place: every team context reads the same list).
@@ -1364,7 +1378,7 @@ export class Game {
    * under him by how near; the bots by it scatter.
    */
   private spanFell(p: THREE.Vector3, area: number, kind: keyof typeof KINDS) {
-    const dust = kind === 'brick' ? [0.52, 0.4, 0.33] : [0.62, 0.6, 0.56];
+    const dust = kind === 'brick' ? [0.52, 0.4, 0.33] : kind === 'sheet' ? [0.4, 0.4, 0.41] : [0.62, 0.6, 0.56];
     const n = Math.min(60, Math.round(area * 1.2));
     for (let i = 0; i < n; i++)
       this.fx.smoke.spawn({
@@ -1382,16 +1396,18 @@ export class Game {
    * 93.0: a tower hit the ground along `from` → `to`: its wreck laid there (rubble of steel and
    * boards), anyone under it crushed, the crash, a dust ring, the shake.
    */
-  private towerLanded(from: THREE.Vector3, to: THREE.Vector3, width: number) {
+  private towerLanded(from: THREE.Vector3, to: THREE.Vector3, width: number, kind: TowerKind = 'scaffold') {
     const len = from.distanceTo(_v3b.copy(to).setY(from.y));
     const dir = _v3b.copy(to).sub(from).setY(0).normalize();
     const side = new THREE.Vector3(dir.z, 0, -dir.x);
     const q = new THREE.Vector3();
+    // 94.0: a rack's wreck lower than a tower's (a frame and its goods, not a stack of staging), its goods on top.
+    const vol = kind === 'rack' ? 0.13 : 0.2;
     for (let a = 0.3; a < len; a += 0.5)
       for (let s = -width / 2 + 0.25; s <= width / 2 - 0.1; s += 0.5) {
         q.copy(from).addScaledVector(dir, a).addScaledVector(side, s);
         q.y = from.y + 0.2;
-        this.rubble.pour(q, 0.2, a / len < 0.5 ? STEEL_WRECK : PLANK);
+        this.rubble.pour(q, vol, kind === 'rack' ? (a / len < 0.4 ? STEEL_WRECK : CARGO[(s * 2) & 1]) : a / len < 0.5 ? STEEL_WRECK : PLANK);
       }
     // Under it: crushed.
     for (const v of [this.playerUnit, ...this.ctx.enemies]) {
@@ -1409,6 +1425,38 @@ export class Game {
     this.audio.towerCrash(mid);
     const d = this.camera.position.distanceTo(mid);
     this.player.trauma = Math.min(1, this.player.trauma + Math.max(0, 1 - d / 25) * 0.6);
+  }
+
+  /**
+   * 94.0: a crate or a barrier broke: thrown as chunks (boards, concrete), a low heap where it stood,
+   * dust, the splinter or the crumble; the bots' maps once it settles, the bots behind it moving.
+   */
+  private propBroke(p: THREE.Vector3, size: THREE.Vector3, kind: PropKind) {
+    const spec = PROPS[kind];
+    const q = new THREE.Vector3();
+    const vol = size.x * size.y * size.z * spec.bulk;
+    const n = Math.max(1, Math.round((size.x * size.z) / 0.4));
+    for (let i = 0; i < n; i++) {
+      q.set(p.x + rand(-0.45, 0.45) * size.x, p.y - size.y / 2 + 0.2, p.z + rand(-0.45, 0.45) * size.z);
+      this.rubble.pour(q, vol / n, spec.colour);
+    }
+    const chunks = kind === 'crate' ? 10 : 8;
+    for (let i = 0; i < chunks; i++) {
+      q.set(p.x + rand(-0.4, 0.4) * size.x, p.y + rand(-0.3, 0.4) * size.y, p.z + rand(-0.4, 0.4) * size.z);
+      const vel = _v3.set(rand(-3.5, 3.5), rand(1.5, 5), rand(-3.5, 3.5));
+      if (kind === 'crate') this.debris.throw(q, vel, 0, spec.colour, _v3b.set(rand(0.6, 1.1), 0.04, rand(0.1, 0.16)));
+      else this.debris.throw(q, vel, rand(0.2, 0.4), spec.colour);
+    }
+    const dust = kind === 'crate' ? [0.42, 0.36, 0.28] : [0.6, 0.58, 0.54];
+    for (let i = 0; i < 5; i++)
+      this.fx.smoke.spawn({
+        x: p.x + rand(-0.5, 0.5), y: p.y, z: p.z + rand(-0.5, 0.5), vx: rand(-1, 1), vy: rand(0.2, 1), vz: rand(-1, 1),
+        r: dust[0], g: dust[1], b: dust[2], a: 0.5, size: rand(0.7, 1.1), grow: 1.4, life: rand(1.4, 2.4), drag: 2,
+      });
+    this.audio.crumble(p, spec.sound, true);
+    this.edits.push(p.clone());
+    this.editT = 0.5;
+    for (const e of this.ctx.enemies) if (e.alive && isArenaBot(e) && e.pos.distanceTo(p) < 3) e.brain.onCoverLost(e.teamCtx ?? this.ctx);
   }
 
   /**
@@ -1450,11 +1498,13 @@ export class Game {
       if (across !== 'y') q[across] += (Math.random() < 0.5 ? -1 : 1) * rand(0.25, falling ? 1.5 : 0.9);
       this.rubble.pour(q, vol, colour);
     }
-    if (falling) this.debris.throw(p, _v3.set(rand(-0.6, 0.6), rand(-0.5, 0.5), rand(-0.6, 0.6)), size * 0.95, colour);
+    // 94.0: sheet steel comes off as flat torn panels.
+    const sheet = kind === 'sheet' ? _v3b.set(size * rand(0.6, 1), 0.03, size * rand(0.5, 0.9)) : undefined;
+    if (falling) this.debris.throw(p, _v3.set(rand(-0.6, 0.6), rand(-0.5, 0.5), rand(-0.6, 0.6)), size * 0.95, colour, sheet);
     else
       for (let i = 0; i < 2; i++)
-        this.debris.throw(p, _v3.set(rand(-4, 4), rand(1, 4.5), rand(-4, 4)), size * rand(0.3, 0.5), colour);
-    const dust = kind === 'wood' ? [0.42, 0.36, 0.28] : kind === 'brick' ? [0.5, 0.38, 0.32] : [0.6, 0.58, 0.54];
+        this.debris.throw(p, _v3.set(rand(-4, 4), rand(1, 4.5), rand(-4, 4)), size * rand(0.3, 0.5), colour, sheet);
+    const dust = kind === 'wood' ? [0.42, 0.36, 0.28] : kind === 'brick' ? [0.5, 0.38, 0.32] : kind === 'sheet' ? [0.36, 0.36, 0.37] : [0.6, 0.58, 0.54];
     this.fx.smoke.spawn({
       x: p.x, y: p.y, z: p.z, vx: rand(-0.8, 0.8), vy: rand(0.1, 0.8), vz: rand(-0.8, 0.8),
       r: dust[0], g: dust[1], b: dust[2], a: 0.5, size: size * 0.9, grow: 1.3, life: rand(1.2, 2.2), drag: 2,

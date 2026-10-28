@@ -132,6 +132,19 @@ export class Dresser {
     b.dresser = (geo, mat, m) => this.box(geo, mat, m);
   }
 
+  /** 94.0: what is drawn while `fn` runs goes into `b` (a breakable piece's own builder), dressed the same. */
+  into(b: StaticBuilder, fn: () => void) {
+    const was = this.b;
+    this.b = b;
+    b.dresser = was.dresser;
+    try {
+      fn();
+    } finally {
+      b.dresser = null;
+      this.b = was;
+    }
+  }
+
   /** 74.0: role `name` painted in `mat` from now on (a map's material made after the dresser). */
   paint(name: string, mat: THREE.Material) {
     this.mats[name] = mat;

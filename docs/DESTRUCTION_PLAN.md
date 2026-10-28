@@ -41,6 +41,9 @@ the particle pools, the procedural sound bank.
    cover and the blocks the plan's step 2 left out).
 5. **The other maps (94.0+).** The docks' warehouse, containers and racks; the favelas' brick
    shacks; the desert outpost; Tokyo's glass. Perf measured on each.
+   94.0 did the docks: the warehouse's sheet cladding (up to 3.2 m: the signs and catwalks above
+   stand) and the office, the pallet racks going over (`Collapse.addRack`), crates, pallets and
+   barriers that break whole (`Props.ts`). The containers stand (the map's maze).
 
 Not in scope: a physics engine (Rapier, Ammo: a large cost in the frame for what simple debris
 physics does), a fully destructible map (the frames, floors and decks stand, as in Battlefield).

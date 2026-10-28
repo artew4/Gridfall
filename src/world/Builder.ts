@@ -79,6 +79,13 @@ export class StaticBuilder {
     list.push(g);
   }
 
+  /** 94.0: what it holds (per material), taken out (a breakable piece drawn on its own). */
+  take() {
+    const out = this.buckets;
+    this.buckets = new Map();
+    return out;
+  }
+
   build(parent: THREE.Object3D) {
     for (const [mat, list] of this.buckets) {
       const merged = mergeGeometries(list, false);

@@ -144,6 +144,11 @@ export class CollisionWorld {
     this.dirty = true;
   }
 
+  /** 94.0: a removed collider put back as it was (a new match). */
+  restore(c: Collider) {
+    if (!this.colliders.includes(c)) this.push(c);
+  }
+
   addCentered(cx: number, cy: number, cz: number, sx: number, sy: number, sz: number, surface: Surface = 'concrete') {
     return this.add(cx - sx / 2, cy - sy / 2, cz - sz / 2, cx + sx / 2, cy + sy / 2, cz + sz / 2, surface);
   }

@@ -82,7 +82,8 @@ export class DocksLevel implements LevelRuntime {
     moon.position.set(40, 60, -30);
     s.add(moon);
 
-    this.docks = buildDocks(s, game.col, game.glows, game.time, game.fog);
+    // 94.0: with the game's breakers (the cladding, the racks, the crates and barriers).
+    this.docks = buildDocks(s, game.col, game.glows, game.time, game.fog, { wreck: game.destruction, towers: game.collapse, props: game.props });
     if (this.docks.laneProblems.length) console.warn('[docks] lane waypoints on blocked floor', this.docks.laneProblems);
 
     // Environment map of the lit docks, once: wet concrete and steel reflect the floods and the neon.
