@@ -1122,8 +1122,17 @@ export class AudioEngine {
   }
 
   /** 91.0: a wall's cell giving way (`falling`: a cut-off piece dropping, louder). */
-  crumble(pos: V3, sound: 'masonry' | 'wood' | 'metal', falling: boolean) {
+  crumble(pos: V3, sound: 'masonry' | 'wood' | 'metal' | 'cardboard', falling: boolean) {
     if (!this.started) return;
+    if (sound === 'cardboard') {
+      const vol = falling ? 0.85 : 0.55;
+      if (this.sample('cardboard_rip', pos, 0.14, vol, this.sfx, 0.1)) return;
+      const o = this.out(pos, 0.14);
+      const t = this.now();
+      this.burst(o, this.pink, 'bandpass', 900, 0.8, vol, 0.01, 0.22, t, 2400);
+      this.burst(o, this.white, 'bandpass', 2600, 1, vol * 0.65, 0.001, 0.08, t + 0.055, 800);
+      return;
+    }
     // 94.0: sheet steel tears.
     const key = sound === 'wood' ? 'splinter' : sound === 'metal' ? 'tear' : 'crumble';
     if (this.sample(key, pos, 0.5, falling ? 1.0 : 0.7, this.sfx, 0.1)) return;
@@ -1243,6 +1252,11 @@ export class AudioEngine {
 
   hitSurface(pos: V3, surface: string) {
     if (!this.started) return;
+    if (surface === 'cardboard') {
+      if (this.sample('impact_cardboard', pos, 0.08, 0.7, this.sfx, 0.08)) return;
+      this.burst(this.out(pos, 0.08), this.white, 'bandpass', 1600, 0.8, 0.5, 0.0005, 0.05, this.now(), 480);
+      return;
+    }
     const im = surface === 'metal' || surface === 'wood' || surface === 'sand' || surface === 'glass' ? surface : surface === 'flesh' ? 'body' : 'concrete';
     if (this.sample(`impact_${im}`, pos, 0.35, 0.9, this.sfx, 0.08)) return;
     const o = this.out(pos, 0.35);

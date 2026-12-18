@@ -12,6 +12,16 @@ const step = (c: Casings, seconds: number, dt = 1 / 60) => {
 const posOf = (c: Casings, i: number) => new THREE.Vector3().setFromMatrixPosition(new THREE.Matrix4().fromArray(c.mesh.instanceMatrix.array, i * 16));
 
 describe('Casings (8.1): a fixed instanced pool', () => {
+  it('rests a pump hull on its wider rim and clears on restart', () => {
+    const pool = new Casings(new THREE.Scene(), 8, 'hull');
+    pool.spawn(0, 1.4, 0, 1, 0, 0, 0, 1, 0, 0, true);
+    step(pool, 2.5);
+    expect(posOf(pool, 0).y).toBeCloseTo(.009, 5);
+    expect(pool.mesh.geometry.getAttribute('color')).toBeDefined();
+    pool.clear();
+    expect(pool.count).toBe(0);
+    pool.dispose();
+  });
   it('is a ring: when full, the oldest slot is reused, never more than capacity alive', () => {
     const c = new Casings(new THREE.Scene(), 4);
     for (let i = 0; i < 6; i++) c.spawn(0, 1, 0, 1, 0, 0, 0, 1, 0, 0);

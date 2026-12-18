@@ -9,6 +9,10 @@ export interface Settings {
   /** Graphics preset and frame cap (the cap follows the preset unless changed). */
   quality: QualityPreset;
   fps: FpsCap;
+  /** Experimental chest-mounted view, opt-in. */
+  bodyCam: boolean;
+  /** Slower team battles on the two ports, independent of the camera. */
+  portPace: boolean;
   /** One-time control tips in story mode. */
   tips: boolean;
 }
@@ -16,7 +20,7 @@ export interface Settings {
 const KEY = 'gridfall.settings';
 /** Before 10.0 (NEON RAIN): still read, so a returning player keeps their settings. */
 const OLD_KEY = 'neonrain.settings';
-export const DEFAULTS: Settings = { master: 80, music: 60, sfx: 85, muted: false, quality: 'balanced', fps: 60, tips: true };
+export const DEFAULTS: Settings = { master: 80, music: 60, sfx: 85, muted: false, quality: 'balanced', fps: 60, bodyCam: false, portPace: true, tips: true };
 
 const pct = (v: unknown, d: number) => (typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.min(100, Math.round(v))) : d);
 
@@ -33,6 +37,8 @@ export function loadSettings(): Settings {
       muted: typeof o.muted === 'boolean' ? o.muted : DEFAULTS.muted,
       quality: o.quality === 'power' || o.quality === 'balanced' || o.quality === 'high' ? o.quality : DEFAULTS.quality,
       fps: FPS_CAPS.includes(o.fps as FpsCap) ? (o.fps as FpsCap) : DEFAULTS.fps,
+      bodyCam: typeof o.bodyCam === 'boolean' ? o.bodyCam : DEFAULTS.bodyCam,
+      portPace: typeof o.portPace === 'boolean' ? o.portPace : DEFAULTS.portPace,
       tips: typeof o.tips === 'boolean' ? o.tips : DEFAULTS.tips,
     };
   } catch {

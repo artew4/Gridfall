@@ -11,7 +11,7 @@ const hsl = (n: number) => new THREE.Color(n).getHSL({ h: 0, s: 0, l: 0 }, THREE
 describe('81.0: the desert finish', () => {
   it('the Desert wears it; the other maps keep theirs', () => {
     expect(gunThemeFor('desert')).toBe('desert');
-    expect(gunThemeFor('oldport')).toBe('military');
+    expect(gunThemeFor('oldport')).toBe('port');
     expect(gunThemeFor('jungle')).toBe('military');
     expect(gunThemeFor('tokyo')).toBe('blaster');
     expect(gunThemeFor('maglev')).toBe('corporate');

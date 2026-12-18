@@ -4,20 +4,21 @@ import type { Collider, CollisionWorld } from '../../world/Collision';
 import type { Glow, Glows } from '../../world/Glows';
 import type { BuildCtx, Mats } from '../../world/City';
 import { addSign, type SignSpec } from '../../world/Signs';
-import { applyWet } from '../../world/Ground';
+import { markPortContainers, portConcrete, portMaterial, portPaving, portSteel, portTread } from '../PortMaterials';
+import { shadePortFloor } from '../PortGround';
 import { bakeSpill, Spill, type SpillSource } from '../../world/Spill';
 import { StreetKit } from '../../world/StreetKit';
 import type { SignCatch } from '../../world/Storefronts';
 import { STAIR_GAP, fitStairWidth } from '../../world/StairFit';
 import type { RainAreas } from '../../world/Rain';
-import { chainLinkTexture, concreteTexture as pavedTexture, perforatedTexture } from '../../world/Textures';
-import { concreteTexture, steelTexture } from '../jungle/textures';
-import { corrugatedTexture, crateTexture } from '../desert/textures';
+import { chainLinkTexture } from '../../world/Textures';
+import { crateTexture } from '../desert/textures';
 import { Dresser, militaryMats } from '../../world/Dress';
 import { propKits } from '../../entities/weapons/models';
 import { BARGES, BASE, CAB, CONT, CRANE_STAIR, DECK, DEPOT, DRAINS, END_Z, EXITS, HALL, MAZE, QG, QUAY_WALLS, QUAY_X, TOWER, WEST_X, WH, lanesOf, mz, spawnsOf, stackColor, zoneAt } from './DocksLayout';
 import type { Zone } from '../Level';
 import type { Destruction } from '../../world/Destruction';
+import { addPartitions, partitionApproaches } from '../../world/Partitions';
 import type { Collapse } from '../../world/Collapse';
 import type { PropKind, Props } from '../../world/Props';
 
@@ -73,30 +74,38 @@ export function buildDocks(scene: THREE.Scene, col: CollisionWorld, glows: Glows
     new THREE.MeshStandardMaterial({ map, color, roughness: rough, metalness: metal, envMapIntensity: env });
   const hdr = (r: number, g: number, bl: number) => new THREE.MeshBasicMaterial({ color: new THREE.Color(r, g, bl) });
 
-  const ground = std(pavedTexture(), 0x8a8e94, 0.7, 0, 1.15);
-  applyWet(ground, time, { puddles: true, wet: 0.88, oil: true });
-  const whFloor = std(concreteTexture('#5d605c', 1), 0xffffff, 0.6, 0, 0.9);
-  applyWet(whFloor, time, { puddles: false, wet: 0.3 });
-  const steel = (paint: string) => std(steelTexture(paint, 14), 0xffffff, 0.55, 0.35, 0.7);
+  const kit = propKits();
+  const paving = portPaving(), concrete = portConcrete(), cladding = portSteel(true), paint = portSteel(false);
+  const ground = portMaterial(paving, {
+    color: 0x45484e, metres: 8, envMapIntensity: 1.15,
+    wet: { time, options: { puddles: true, wet: 0.88, oil: true } },
+  });
+  const whFloor = portMaterial(paving, {
+    color: 0x9a9b98, metres: 8, envMapIntensity: 0.9,
+    wet: { time, options: { puddles: false, wet: 0.3, ripples: false } },
+  });
+  const steel = (color: number) => portMaterial(kit?.container ? paint : cladding, {
+    color, metres: kit?.container ? undefined : 4, metalness: 0.23, envMapIntensity: 0.7,
+  });
   const m = {
-    // 32.0: the stacks' callout colours kept, a little greyer (were #22508f, #c49416, #922a20).
-    blue: steel('#2a4f80'),
-    yellow: steel('#b0903a'),
-    red: steel('#83342c'),
-    rust: steel('#6a4632'),
-    green: steel('#2d5a43'),
-    wall: std(corrugatedTexture(), 0x8c939b, 0.65, 0.5, 0.6),
-    roof: std(steelTexture('#2b3036', 16), 0xffffff, 0.6, 0.5, 0.4),
-    concrete: std(concreteTexture('#6c6f6c', 2), 0xffffff, 0.85, 0, 0.6),
-    jersey: std(concreteTexture('#9a9a92', 1), 0xffffff, 0.8, 0, 0.6),
+    // Preserve the callout colours through the chalk and the rust.
+    blue: steel(0x345f96),
+    yellow: steel(0xc9a548),
+    red: steel(0x984035),
+    rust: steel(0x81543b),
+    green: steel(0x396c51),
+    wall: portMaterial(cladding, { color: 0x666d77, metres: 4, metalness: 0.33, envMapIntensity: 0.6 }),
+    roof: portMaterial(cladding, { color: 0x39404b, metres: 4, metalness: 0.36, envMapIntensity: 0.4 }),
+    concrete: portMaterial(concrete, { color: 0xb9bec2, metres: 4, envMapIntensity: 0.6 }),
+    jersey: portMaterial(concrete, { color: 0xfffefa, metres: 4, envMapIntensity: 0.6 }),
     darkMetal: std(null, 0x2a2d31, 0.5, 0.7, 0.7),
     paint: std(null, 0xa88c45, 0.45, 0.45, 0.7),
-    deck: std(perforatedTexture(), 0x9aa0a6, 0.55, 0.6, 0.7),
+    deck: portMaterial(portTread(), { color: 0x838991, metres: 1.2, metalness: 0.55, envMapIntensity: 0.7 }),
     crate: std(crateTexture('DOCK 7', 'ДОК-7 · ГРУЗ', '#3b4a5a', '#d6d2c4'), 0xffffff, 0.8, 0, 0.5),
     pallet: std(crateTexture('PALLET', 'ЭКСПОРТ · EXPORT', '#5a4a36', '#d9cfae'), 0xffffff, 0.85, 0, 0.4),
     fence: new THREE.MeshStandardMaterial({ map: chainLinkTexture(), color: 0xb8c0c8, roughness: 0.5, metalness: 0.6, transparent: true, alphaTest: 0.35, side: THREE.DoubleSide, envMapIntensity: 0.6 }),
     water: std(null, 0x05090f, 0.05, 0.25, 1.4),
-    hull: std(steelTexture('#1d2430', 20), 0xffffff, 0.7, 0.4, 0.3),
+    hull: portMaterial(paint, { color: 0x232b39, metres: 4, metalness: 0.35, envMapIntensity: 0.3 }),
     // 32.0: the lamp heads dimmer and less orange, the neon accents soft violet and deep blue (8.0–31.0:
     // full magenta and cyan, sodium orange: "acidic", eye strain).
     amber: hdr(4.2, 3.1, 1.8),
@@ -110,7 +119,6 @@ export function buildDocks(scene: THREE.Scene, col: CollisionWorld, glows: Glows
   const stacks = { blue: m.blue, yellow: m.yellow, red: m.red };
   // 70.0: the kits (Dress.ts): the containers in their paints (20 ft and the trailer's 40 ft), the
   // crates and pallets as cargo on pallets, the jersey barriers. Without them, boxes.
-  const kit = propKits();
   const dress = kit ? new Dresser(b, kit, militaryMats({}, { concrete: m.jersey })) : null;
   for (const c of [m.blue, m.yellow, m.red, m.rust, m.green]) dress?.rule(c, 'container', { paint: c });
   dress?.rule(m.crate, 'stack', { label: m.crate });
@@ -632,6 +640,59 @@ export function buildDocks(scene: THREE.Scene, col: CollisionWorld, glows: Glows
   solid(30, CY - 3.4, -1.6, 33.4, CY, 1.6, m.darkMetal, 'metal', 1);
   solid(32, 9, -CONT.W / 2, 32 + CONT.L, 9 + CONT.H, CONT.W / 2, m.red, 'metal', CONT.H);
   for (const [x, z] of [[33, -1], [33, 1], [37, -1], [37, 1]]) b.add(new THREE.BoxGeometry(0.05, CY - 11.6, 0.05), m.darkMetal, x, (11.6 + CY) / 2, z);
+
+  // Sorting screens, mirrored with the lanes. The steel shore-power cabinets at the ends of three
+  // runs stay useful after a breach. Reserve a cover point on each face before the global spot cap.
+  const coverPoints: THREE.Vector3[] = [];
+  const spillFrom: SpillSource[] = [];
+  const plate = new THREE.BoxGeometry();
+  function cabinet2(x: number, z: number, along: 'x' | 'z') {
+    const longX = along === 'x', dx = longX ? 1.06 : 0.51, dz = longX ? 0.51 : 1.06;
+    solid2(x - dx, 0, z - dz, x + dx, 1.85, z + dz, m.roof, 'metal', 2);
+    for (const s of [-1, 1]) for (const face of [-1, 1]) {
+      const onFace = (u: number, y: number, w: number, h: number, mat: THREE.Material, depth = 0.52) => {
+        const fx = longX ? u : face * depth, fz = longX ? face * depth : u;
+        b.add(plate, mat, x + fx, y, s * (z + fz), 0, longX ? 0 : Math.PI / 2, 0, w, h, 0.024);
+      };
+      for (const a of [-1, 1]) {
+        const u = a * 0.5;
+        onFace(u, 0.98, 0.96, 1.56, m.wall);
+        onFace(a * 0.11, 0.88, 0.05, 0.26, m.darkMetal, 0.543);
+        for (let i = 0; i < 5; i++) onFace(u, 0.35 + i * 0.055, 0.62, 0.033, m.darkMetal, 0.543);
+        onFace(u, 1.51, 0.72, 0.16, m.paint, 0.543);
+        onFace(u, 1.51, 0.58, 0.042, m.amber, 0.566);
+      }
+      // Start near the corner, within a single sidestep of a peek. Bake the lamps into the apron.
+      coverPoints.push(v(x + (longX ? -0.68 : face * 1.18), 0, s * (z + (longX ? face * 1.18 : -0.68))));
+      spillFrom.push({
+        kind: 'front', x: x + (longX ? 0 : face * dx), z: s * (z + (longX ? face * dz : 0)),
+        ry: longX ? (s * face > 0 ? 0 : Math.PI) : face * Math.PI / 2,
+        width: 1.65, colour: new THREE.Color(0xffc57d), power: 0.13, mullions: [0],
+      });
+    }
+  }
+  cabinet2(-18.25, 14.7, 'z');
+  cabinet2(-3, 35, 'x');
+  cabinet2(29, 8.5, 'x');
+  plate.dispose();
+  if (breaks) addPartitions(breaks.wreck, [
+    // Inside Warehouse 7. Keep the stairs and both office doors open.
+    [-4.7, 18.1, 'x', 3],
+    [4.7, 13.25, 'x', 3],
+    [0, 10.9, 'x', 2],
+    [4.7, 8.5, 'z', 3],
+    [-6.5, 1.45, 'x', 3],
+    // Depot crosscut below the sniper perch, then the short way through the yellow stacks.
+    [-64, 10.95, 'z', 3],
+    [-36.1, 4, 'x', 3],
+    // Leave 1.44 m beside the west cabinet for a peek into the warehouse's side door.
+    [-18.25, 10.4, 'z', 3],
+    // The truck apron and the crane's approach from the lower stair.
+    [0, 35, 'x', 3],
+    [32, 8.5, 'x', 3],
+    // On the barge, flush with the outer rail. Leave 2.8 m by the gangway and 3 m to the cargo.
+    [53.9, 19, 'x', 3, BG.deck],
+  ], 'docks');
   // The container ship across the water (silhouette, deck stacks, lights): scenery only.
   b.add(worldBox(20, 12, 190, 4), m.hull, 92, 3, 0);
   for (let z = -84; z <= 84; z += 7) {
@@ -761,18 +822,18 @@ export function buildDocks(scene: THREE.Scene, col: CollisionWorld, glows: Glows
     const g = glows.add({ pos: v(35, 8.5, 0), color: new THREE.Color(0.95, 0.8, 0.62), radius: 12, base: 1, light, lightBase: 320, haloSize: 3, haloStrength: 0.35, reflect: { width: 2, anchor: v(35, 0, 0), length: 8, map: null } });
     g.materials.push({ mat: m.warm, base: m.warm.color.clone() });
   }
-  // Warehouse: sodium lamps hung from the roof trusses (two real lights, the rest glow only).
+  // The central pendants get their shadowed cones after the reflection capture.
   const hang = (x: number, z: number, real: boolean) => {
     const lamp = new THREE.Mesh(new THREE.CylinderGeometry(0.5, 0.7, 0.35, 12), m.amber);
     lamp.position.set(x, WH.h - 0.6, z);
     scene.add(lamp);
     let light: THREE.PointLight | undefined;
     if (real) {
-      light = new THREE.PointLight(0xe2b88c, 150, 28, 2);
+      light = new THREE.PointLight(x === 0 ? 0xf3cb98 : 0xe7d2b5, x === 0 ? 34 : 105, 19, 2);
       light.position.set(x, WH.h - 1, z);
       scene.add(light);
     }
-    const g = glows.add({ pos: v(x, WH.h - 0.9, z), color: new THREE.Color(0.95, 0.75, 0.55), radius: 9, base: 1, light, lightBase: real ? 150 : 0, haloSize: 2.4, haloStrength: 0.3, mode: real ? 'steady' : 'flicker' });
+    const g = glows.add({ pos: v(x, WH.h - 0.9, z), color: new THREE.Color(0.95, 0.75, 0.55), radius: 9, base: 1, light, haloSize: 2.2, haloStrength: 0.21, mode: real ? 'steady' : 'flicker' });
     g.materials.push({ mat: m.amber, base: m.amber.color.clone() });
   };
   // Four real lamps on the floor fight (8.0: two), the rest glow only.
@@ -784,7 +845,6 @@ export function buildDocks(scene: THREE.Scene, col: CollisionWorld, glows: Glows
   hang(-6, -8, false);
   // Neon tubes on the warehouse corners and along the end walls (no lights: halos and the rain).
   // 86.0: the neon's light on the wet apron (Spill.ts: baked, no lights) and its glows for the puddles.
-  const spillFrom: SpillSource[] = [];
   const neon: Glow[] = [];
   const tube = (x0: number, y0: number, z0: number, x1: number, y1: number, z1: number, mat: THREE.MeshBasicMaterial, color: THREE.Color, mode: Glow['mode'] = 'buzz') => {
     const mesh = new THREE.Mesh(new THREE.BoxGeometry(Math.max(0.08, x1 - x0), Math.max(0.08, y1 - y0), Math.max(0.08, z1 - z0)), mat);
@@ -857,6 +917,8 @@ export function buildDocks(scene: THREE.Scene, col: CollisionWorld, glows: Glows
   if (dress) (globalThis as unknown as { __dress?: unknown }).__dress = dress.stats;
   b.build(scene);
   dress?.afterBuild(scene);
+  markPortContainers(scene, paint.map);
+  shadePortFloor([ground, whFloor], col.colliders);
   dress?.dispose();
 
   // ---------------------------------------------------------------- navigation
@@ -904,6 +966,13 @@ export function buildDocks(scene: THREE.Scene, col: CollisionWorld, glows: Glows
   for (const z of [-2.5, 2.5]) N(20.75, QG.y, z);
   // The maze's corridor crossings (49.0: both bonds' corridors).
   for (const x of [-55.5, -53, -50, -45.9, -45, -41, -40.1, -37, -36.1, -33.9, -33, -29.9, -29, -25, -20.7]) for (const z of [0, 8, 16, 24, 32]) if (open(x, 0, z)) N2(x, 0, z);
+  // Turns around the intact screens. A coarse lattice can overlook the gap by the sniper stack
+  // or send a bot all the way round the truck. Only the normal clearance tests link these nodes.
+  for (const x of [-64.85, -63.15]) N2(x, 0, 13.85);
+  for (const x of [-19.15, -17.35]) for (const z of [7.8, 12.95]) N2(x, 0, z);
+  for (const x of [-5, 2.8]) for (const z of [34, 36]) N2(x, 0, z);
+  for (const x of [26.9, 34.8]) for (const z of [7.5, 9.5]) N2(x, 0, z);
+  for (const x of [50.9, 54.7]) N2(x, BG.deck, 21);
   // Catwalks, bridge, landings (deck level).
   for (const x of [-12.1, 12.1]) for (const z of [0, 5, 10, 16, 22]) N2(x, DECK, z);
   for (const x of [-6, 0, 6]) N(x, DECK, 0);
@@ -944,6 +1013,7 @@ export function buildDocks(scene: THREE.Scene, col: CollisionWorld, glows: Glows
   lattice([-11, -5, 1, 7, 13, 19, 25, 31, 37, 43], 6);
 
   // Lanes must run over open floor, and no nav node may sit inside geometry.
+  if (breaks) partitionApproaches(breaks.wreck, col, nodes);
   const laneProblems: string[] = [];
   nodes.forEach((p, i) => {
     if (col.blocked(p, 0.35)) laneProblems.push(`node ${i} @${p.x},${p.y},${p.z} inside geometry`);
@@ -951,8 +1021,6 @@ export function buildDocks(scene: THREE.Scene, col: CollisionWorld, glows: Glows
   for (const t of ['alpha', 'omega'] as const) for (const L of lanesOf(t)) for (const p of L) if (!open(p.x, p.y, p.z)) laneProblems.push(`${t} ${p.x},${p.y},${p.z}`);
 
   const spawns = { alpha: spawnsOf('alpha'), omega: spawnsOf('omega') };
-  // Authored cover spots: the engine adds spots round every waist-high solid at load.
-  const coverPoints: THREE.Vector3[] = [];
   const testGoals = [
     // 49.0: the stair tower's landing, the crane stair's mid landing, the cab, the office, the barges' far side.
     v(17, DECK, -25),

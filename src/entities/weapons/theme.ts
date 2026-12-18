@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { portFinish } from './PortFinish';
 import type { Ballistic } from '../types';
 import { RIG_GUNS, rigGunGlow } from '../enemies/rigGuns';
 import { DESERT_GUN, desertCamoTexture, desertGunCamo } from '../desertCamo';
@@ -7,11 +8,12 @@ import type { TeamId } from '../../combat/Team';
 /*
   21.0, weapon themes: every gun is built from the same parts, its materials picked by the map's look.
   The models (kitsune9, hornet, jackal, shotgun) never name a colour: they ask for a role (the frame,
-  the furniture, the trim, the glow...) and the theme answers. One model, three finishes:
+  the furniture, the trim, the glow...) and the theme answers. Shared models and map-specific finishes:
 
-   - 'blaster' (Tokyo, Neon Block, Neon Docks): dark sleek gunmetal and graphite polymer, neon
+   - 'blaster' (Tokyo, Neon Block): dark sleek gunmetal and graphite polymer, neon
      emissive strips and rings.
-   - 'military' (Desert, Firebase Viper, Crash Site, Old Port): matte black and parkerized steel, olive
+   - 'port' (Neon Docks, Old Port): graphite, rubbed steel, tan polymer, cotton sleeves.
+   - 'military' (Firebase Viper, Crash Site): matte black and parkerized steel, olive
      drab and coyote polymer, wood and woodland camo furniture, nothing that glows; every gun kinetic
      (tracers, brass).
    - 'desert' (81.0, Desert Outpost): the sand-khaki teams' (desertCamo.ts): an FDE receiver, coyote
@@ -25,7 +27,7 @@ import type { TeamId } from '../../combat/Team';
   The bots carry the same finish: their rig gun takes the theme's frame, furniture and glow (Tdm).
 */
 
-export type GunTheme = 'blaster' | 'military' | 'corporate' | 'desert';
+export type GunTheme = 'blaster' | 'military' | 'corporate' | 'desert' | 'port';
 
 /** Material roles a gun model asks for. */
 export interface GunMats {
@@ -69,6 +71,16 @@ interface Palette {
 
 /** colour, metalness, roughness, envMapIntensity */
 const PALETTES: Record<GunTheme, Palette> = {
+  port: {
+    frame: [0x424547, 0.62, 0.48, 0.8],
+    steel: [0x252727, 0.68, 0.42, 0.85],
+    polymer: [0x323331, 0.05, 0.75, 0.5],
+    furniture: [0x86745d, 0.05, 0.78, 0.53],
+    trim: [0x696b69, 0.75, 0.38, 0.93],
+    glow: null,
+    glove: 0x48433a,
+    sleeve: 0x555646,
+  },
   blaster: {
     frame: [0x5c6070, 0.8, 0.3, 1.4],
     steel: [0x2a2c33, 0.7, 0.35, 1.1],
@@ -136,7 +148,7 @@ export function gunMats(theme: GunTheme, team: TeamId = 'alpha'): GunMats {
     new THREE.MeshStandardMaterial({ color, metalness, roughness, envMapIntensity: env, map });
   const fm = furnitureMap(theme);
   const glow = p.glow ? new THREE.MeshBasicMaterial({ color: new THREE.Color(...p.glow) }) : std([0x2b2c2a, 0.6, 0.5, 0.8]);
-  return {
+  const mats: GunMats = {
     frame: std(p.frame),
     steel: std(p.steel),
     polymer: std(p.polymer),
@@ -148,6 +160,12 @@ export function gunMats(theme: GunTheme, team: TeamId = 'alpha'): GunMats {
     sleeve: new THREE.MeshStandardMaterial({ color: p.sleeve, roughness: 0.88, map: p.sleeveMap ? (theme === 'desert' ? desertCamoTexture(team) : fm) : null }),
     cuff: p.glow ? glow : std([0x2b2c2a, 0.3, 0.7, 0.5]),
   };
+  if (theme === 'port') {
+    for (const mat of [mats.frame, mats.steel, mats.polymer, mats.furniture, mats.trim]) portFinish(mat);
+    portFinish(mats.sleeve, true);
+    portFinish(mats.glove, true);
+  }
+  return mats;
 }
 
 /** The colour the viewmodel's ammo strips take (HDR), or null: the theme doesn't glow. */
@@ -156,10 +174,11 @@ export function stripColour(theme: GunTheme): THREE.Color | null {
   return g ? new THREE.Color(...g) : null;
 }
 
-/** The theme a map's guns wear: Maglev's corporate, the neon maps' blaster, the rest military. */
+/** Finish shared by the player's and the bots' guns for this map. */
 export function gunThemeFor(setting: string): GunTheme {
   if (setting === 'maglev') return 'corporate';
-  if (setting === 'tokyo' || setting === 'neonblock' || setting === 'docks') return 'blaster';
+  if (setting === 'docks' || setting === 'oldport') return 'port';
+  if (setting === 'tokyo' || setting === 'neonblock') return 'blaster';
   if (setting === 'desert') return 'desert';
   return 'military';
 }
@@ -170,6 +189,7 @@ export function gunThemeFor(setting: string): GunTheme {
   strips down its sides (one shared geometry and material): no per-bot material, nothing to free.
 */
 const BOT_GUN: Record<GunTheme, { color: number; metalness: number; roughness: number; env: number }> = {
+  port: { color: 0x48453f, metalness: 0.45, roughness: 0.58, env: 0.4 },
   blaster: { color: 0x3a3e48, metalness: 0.7, roughness: 0.35, env: 0.6 },
   military: { color: 0x2a2b27, metalness: 0.4, roughness: 0.7, env: 0.3 },
   corporate: { color: 0xdfe3e6, metalness: 0.15, roughness: 0.35, env: 0.6 },

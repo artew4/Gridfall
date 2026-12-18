@@ -3501,8 +3501,55 @@ Branch `feature/docks-94.0`, from `main` @ `6714685` (87.0–93.0 merged).
 - Tests 699 (+5, `docks94.test.ts`).
 - Human playtest: the hall after a few rockets (holes, the racks down, the heaps); the cladding's look torn; a crate's and a barrier's breaking; frames in the hall.
 
+## Warehouse partitions and experimental body camera (working tree)
+
+- The initial warehouse layouts used ten runs of independently supported cardboard, 28 sheets per map. A 30 cm cell takes two direct Jackal hits. A cut through three of the four cells in one row releases what hangs above. A low cut makes a 1.2 m passage. The printed faces share an atlas and the scraps settle without blocking the route.
+- Player and bot rounds retain 70% damage through cardboard. A protruding muzzle or hit volume can no longer bypass a wall. Local navigation updates check body clearance, including the headroom over a low obstacle. A match restart restores damaged towers, dividers and links.
+- **BODY CAM · BETA** in Settings and pause starts off. It lowers the standing camera by 22 cm, widens the vertical FOV to 90° and adds turn and stride movement. The lens uses the existing grade pass. ADS returns to the centred sight. Shooting and spotting read the current view.
+- The original 699 tests grew to 738. With Vite running, `node scripts/partitioncheck.mjs` checks approaches, a 14.7 hit on a backstop, a real opening, walking through it, restoring it and the saved camera setting. Both maps also loaded through the production menu. See [the review](PROJECT_REVIEW_RU.md) for the repeated Old Port AI checks and limitations.
+
+## Port lighting, materials and camera motion (working tree)
+
+- Both ports have procedural surface maps, weathered cargo markings, fixed floor shading and two merged detail meshes per map. Contact shading reads the world depth before the weapon pass on MEDIUM and HIGH. LOW skips it.
+- Neon Docks has two shadowed warehouse pendants, wet steel, a cloud layer and rain on the outer lens. Old Port has softer daylight inside the warehouse, a revised sky and sun, shafts over the mezzanine and a gradual change in exposure as the camera passes under cover.
+- The new port finish uses graphite, steel, tan polymer and woven cloth. The weapon's lights follow world directions and cover. BODY CAM adds independent motion for the mount and hands on these maps. In port deathmatch, hold Tab for the full team board and compass. Add `&bodycam=1` to a port link to start with the camera enabled.
+- TypeScript and Vite built successfully. All 766 tests across 98 files passed. `scripts/partitioncheck.mjs` now tests the three graphics presets and Tab alongside the original breach and camera sequence. Chrome started all nine levels and ran a minute of simulated play on each port.
+
+## Port weapon handling, operators and team pace (working tree)
+
+- BODY CAM on the two ports now lets the weapon lead the chest. The viewmodel projects the current shot axis through its own field of view, including when aiming during a turn. A close surface brings the muzzle down. Sprint, landing and recoil affect the mount separately.
+- The five weapons have new hardware, markings and articulated gloves. Magazine extraction, seating and an empty reload's extra action share the existing sound and ammo clock. The Boar's spent hull appears on the rearward pump stroke. The operator rigs have two sets of equipment, directional steps, boot contacts and shadows. Their grip and hit positions stay on the original pivots.
+- PORT PACE defaults to TACTICAL for both team modes at Neon Docks and Old Port. CLASSIC restores the original movement and bot decisions. The player's base movement multipliers are 0.66 for walking and 0.72 for sprinting. Bots walk to distant posts, acquire new targets more slowly, pause longer between bursts and keep obstacle traversal and grenade evasion.
+- With Vite running, `node scripts/portpace.mjs` compares 12 one-minute matches in Chrome. The stationary invulnerable player's six Classic runs averaged 4.34 m/s across live bots. The six Tactical runs averaged 3.01 m/s. Mean time to the first bot projectile anywhere on the map went from 5.97 s to 11.29 s. This sample measures the opening pace of self-play. See [the per-map results](PROJECT_REVIEW_RU.md).
+- TypeScript and Vite built with 0 errors. Vitest passed 802 tests in 101 files. Chrome checked the two settings independently, an off-centre shot axis, the cardboard breach and restart. All nine maps entered play. Only the two ports selected the tactical profile.
+
+## Port cover, breaches and loading yards (working tree)
+
+- Neon Docks now has 64 sheets in 22 runs. Six steel cabinets provide 12 firing positions near the sorting screens. Old Port has 72 sheets in 24 runs, four cabinets with eight positions, two low crates and more routes around intact panels. Two obstructed survival spawns moved onto clear ground. The controller stress check now tests both coordinates beside thin panels.
+- In the two ports' Tactical team modes, riflemen check for hard local cover, reserve a corner, duck, peek and return under pressure. A fresh report can draw a short burst at a fixed point behind paper. A gunner can also reserve a blocked shortcut, shoot the remaining supports with ordinary projectile rounds and move through the opening. Enemy contact, a hit or a grenade can interrupt the manoeuvre. Classic keeps the new geometry.
+- In three one-minute deathmatches per port, Tactical bots reached cover 24 times, fired 19 bursts through cardboard, opened 16 passages and crossed 14. These are aggregate counts for the initiating gunner. The two complete Breakthrough checks ended on tickets with no friendly damage. The frequency of peeks and cuts varies by map and match. See the [Russian review](PROJECT_REVIEW_RU.md) for the sample and caveats.
+- Tactical reduces the material flash on hit so the operator's clothing, armour and flinch stay visible. Classic retains the earlier hit flash.
+- Vitest passed 853 tests across 105 files. TypeScript and Vite built with 0 errors. With Vite running, `node scripts/porttactics.mjs` isolates a gunner on each map, `node scripts/partitioncheck.mjs` checks all 136 openings and resets, and `node scripts/portpace.mjs` compares Classic and Tactical using 12 matches.
+
+## Paired entries and Old Port cover (before suppressive fire)
+
+- Tactical team modes on Old Port now use a 7 m cover search, dock supports and the far corners of containers. A gunner can finish a peek before a routine push, use its return-fire range to choose cover and reload behind a solid wall without a firing angle.
+- On both ports one free teammate can cover the exposed side of a breach. The gunner waits for the guard to take position, fires ordinary rounds, then leads through a physically clear opening. The guard follows in single file. They check the floor and split to opposite sides where space permits. Losing the partner before firing cancels a longer detour. The existing solo shortcut still works.
+- `PAIRS=1 node scripts/portpace.mjs` ran five 90-second Tactical trials per map and team mode. Old Port cover arrivals rose from 65 to 148 compared with the same starting seeds before this change. Both bots crossed one opening within 2.4 s of each other 20 times on Old Port and 36 times on Neon Docks. Guards mostly watched the flank, firing twice in these trials. See [measurements and limitations](PROJECT_REVIEW_RU.md).
+- `node scripts/portpairs.mjs` placed an opponent where only the guard initially had sight. Both guards hit the opponent before the panel fell. The second body crossed 0.80 s after the first on Old Port and 0.97 s after it on Neon Docks. Classic had no port-specific actions across six one-minute checks. Both complete Breakthrough matches finished on tickets with zero friendly damage.
+- 876 tests passed in 105 files. TypeScript and Vite finished with 0 errors. The 2,134.72 kB JS chunk still exceeds Vite's 1,500 kB warning threshold.
+
+## Covering fire at port dividers (working tree)
+
+- In Tactical team modes on Neon Docks and Old Port, the guard can fire one short burst as the lead gunner shoots the supports and another within 1.15 m of entry. The guard stays on the flank until the lead clears the threshold by 0.55 m. A visible enemy takes priority over a recent sighting, a gunshot report or the open lane.
+- Each burst uses the gun's normal ammunition, cooldown, spread for suppressive fire and projectile effects. A teammate entering the firing lane can interrupt a burst. The guard reserves ammunition for entry. Limits per phase are one shell, two pistol rounds, three rifle rounds or four SMG rounds.
+- `PAIRS=1 GPU=1 node scripts/portpace.mjs` repeated the 20 Tactical trials of 90 seconds. Guards fired 178 times, including 104 shots during the cut, 70 during entry and four in direct combat. Previously they fired twice. Both gunners entered in 43 of 63 pairs, compared with 56 of 80 previously. Of the 43 completed entries, 40 had suppressive fire in both phases. See [measurements by map and mode](PROJECT_REVIEW_RU.md#подавляющий-огонь-при-совместном-проходе).
+- `GPU=1 node scripts/portpairs.mjs` passed four scenarios. Projectiles and ammunition matched in each phase. When a flank enemy appeared, both guards hit it before the wall fell. Two complete Breakthrough matches finished on tickets. Classic recorded no port tactics in six one-minute trials. No friendly damage or dropped projectiles occurred in the match checks.
+- Vitest passed 892 tests in 105 files. TypeScript and Vite finished with 0 errors. The 2,136.57 kB JS chunk triggered Vite's 1,500 kB warning. Both production maps loaded in Chrome. The solo breach, 136 divider links and resets, and startup on all nine maps passed.
+
 ## Next
 Human playtest:
+- Compare standing, sprinting, a stair descent and ADS with the body camera on and off. Check the paper sound under fire and whether both teams have time to make use of a breach.
 - 86.0 items: Neon Docks: the neon's light on the apron by the warehouse ends, the signs in the puddles, the dying tube, the manhole steam (in a sightline?), the oil.
 - 85.0 items: Neon Block's arcade and Main Street fronts (readable in the smog, anything you bump into that isn't solid, an awning or eave in the way), their light on the street.
 - 84.0 items: Tokyo at street level: the shops' light on the pavement (too bright, too flat?), the overpass's sodium lamps and girders, the signs in the puddles as you walk (any popping?), the oil films, the flickering signs, the manhole steam (in the way?).

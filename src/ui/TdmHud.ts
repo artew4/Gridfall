@@ -3,6 +3,7 @@ import { mapTileHtml, menuMapName } from './MapCard';
 import * as THREE from 'three';
 import type { Combatant, TeamId } from '../combat/Team';
 import type { LevelInfo } from '../levels/Level';
+import { projectMarker } from '../player/BodyCam';
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', html = ''): HTMLElementTagNameMap[K] {
   const e = document.createElement(tag);
@@ -595,6 +596,7 @@ export class TdmHud {
   }
 
   clear() {
+    this.root.classList.remove('port-camera');
     this.last.a = this.last.o = -1;
     this.last29 = { aS: -1, oS: -1, lastA: false, lastO: false, sud: '', spec: '' };
     this.score.classList.remove('last-a', 'last-o');
@@ -641,7 +643,7 @@ export class TdmHud {
       // 22.0: the tag's foot (the chevron's tip) just over the helmet.
       _p.set(a.pos.x, a.pos.y + 2.12, a.pos.z);
       const d = _p.distanceTo(cam.position);
-      _p.project(cam);
+      projectMarker(_p, cam);
       if (_p.z > 1 || d > 120) {
         t.el.style.opacity = '0';
         continue;

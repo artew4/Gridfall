@@ -2,6 +2,7 @@ import type { TeamId } from '../combat/Team';
 import * as THREE from 'three';
 import type { BarkEvent } from '../enemies/tactics/Barks';
 import type { TacAgent } from '../enemies/tactics/Squad';
+import { projectMarker } from '../player/BodyCam';
 
 const _p = new THREE.Vector3();
 const LIFE = 1.9;
@@ -79,7 +80,7 @@ export class BarkView {
         l.el.style.opacity = '0';
         continue;
       }
-      _p.project(cam);
+      projectMarker(_p, cam);
       const behind = _p.z > 1;
       let x = (_p.x * 0.5 + 0.5) * this.w;
       let y = (-_p.y * 0.5 + 0.5) * this.h;

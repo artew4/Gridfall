@@ -454,7 +454,7 @@ export function checkWorld(game: Game, opts: { cell?: number; stationOpen?: bool
  * Does the segment a→b (at fixed heights) pass through the inside of a solid box collider? `bodyH`:
  * the body's height now (11.0: a crouched body passes under what a standing one would hit).
  */
-function crossesSolid(game: Game, a: THREE.Vector3, b: THREE.Vector3, feetY: number, bodyH = STAND_H) {
+export function crossesSolid(game: Pick<Game, 'col'>, a: THREE.Vector3, b: THREE.Vector3, feetY: number, bodyH = STAND_H) {
   for (const c of game.col.near(Math.min(a.x, b.x), Math.min(a.z, b.z), Math.max(a.x, b.x), Math.max(a.z, b.z))) {
     if (!c.solid || c.kind !== 'box' || c.vault) continue;
     // Only real walls at body height (not kerbs you step onto, not ceilings).
@@ -465,7 +465,9 @@ function crossesSolid(game: Game, a: THREE.Vector3, b: THREE.Vector3, feetY: num
     for (const ax of ['x', 'z'] as const) {
       const d = b[ax] - a[ax];
       const lo = c.min[ax] + e, hi = c.max[ax] - e;
-      if (hi <= lo) continue; // thinner than 2e: treated by the tunnelling check below
+      // A 6 cm partition has no interior left after shrinking. Testing its other axis alone
+      // would count walking several metres alongside it as tunnelling. Use the crossing probe below.
+      if (hi <= lo) { t0 = 2; break; }
       if (Math.abs(d) < 1e-9) {
         if (a[ax] < lo || a[ax] > hi) { t0 = 2; break; }
       } else {

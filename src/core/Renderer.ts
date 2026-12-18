@@ -4,6 +4,7 @@ import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
+import { contactShade } from './ContactShade';
 
 const GradeShader = {
   uniforms: {
@@ -14,6 +15,10 @@ const GradeShader = {
     uFade: { value: 1 },
     uLetterbox: { value: 0 },
     uAspect: { value: 1 },
+    uBarrel: { value: 0 },
+    uSweep: { value: new THREE.Vector2() },
+    uPort: { value: 0 },
+    uRainOnLens: { value: 0 },
     uFlash: { value: 0 },
     uShadowTint: { value: [0.012, 0.01, 0.03] as [number, number, number] },
     // 4.0 split-tone (0 = off, the 3.7 grade): shadows lifted toward uTeal, highlights pushed toward
@@ -46,25 +51,51 @@ const GradeShader = {
   `,
   fragmentShader: /* glsl */ `
     uniform sampler2D tDiffuse;
-    uniform float uTime, uDamage, uAberration, uFade, uLetterbox, uAspect, uFlash;
+    uniform float uTime, uDamage, uAberration, uFade, uLetterbox, uAspect, uFlash, uBarrel, uPort, uRainOnLens;
     uniform vec3 uShadowTint, uTeal, uWarm, uShadowMul;
     uniform float uSplit, uSplitSat, uLo, uDesat, uCrush, uContrast;
     uniform vec2 uHi;
     uniform float uHazePx, uHorizon, uBand;
-    uniform vec2 uRes, uGunMin, uGunMax;
+    uniform vec2 uRes, uGunMin, uGunMax, uSweep;
     varying vec2 vUv;
     float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
     void main() {
+      // Wide lens over the world and the gun together. The corners stay in the
+      // texture at every aspect ratio. BodyCam.projectMarker inverts this for DOM labels.
+      vec2 uv = vUv;
+      float glint = 0.;
+      if (uBarrel > 0.0) {
+        vec2 d = (vUv * 2.0 - 1.0) * vec2(uAspect, 1.0);
+        float radius2 = dot(d, d) / (1.0 + uAspect * uAspect);
+        uv = 0.5 + (vUv - 0.5) * inversesqrt(1.0 + uBarrel * (1.0 - radius2));
+        // Water beads are fixed to the lens. They form at the edges in the
+        // rain, slide down the glass and clear as the camera goes under cover.
+        if (uRainOnLens > .01 && radius2 > .28) {
+          vec2 pos = d * 6.;
+          vec2 cell = floor(pos);
+          float phase = uTime*.24 + hash(cell);
+          vec2 seed = cell + floor(phase) * vec2(3.21, 17.73);
+          vec2 q = vec2(hash(seed+.37),hash(seed-.82));
+          float t = fract(phase);
+          vec2 drop = fract(pos) - (.26 + .48*q);
+          drop.y = (drop.y - .11 + .26*t*t*t) * (.95-.29*t);
+          float radius = .042 + .13 * q.x*q.y;
+          float h = length(drop)/radius;
+          float wet = uRainOnLens*min(1.,uBarrel*3.125) * smoothstep(.28,.55,radius2)
+                    * smoothstep(.0,.08,t) * (1.-smoothstep(.64,1.,t)) * (1.-smoothstep(.62,1.,h));
+          uv -= drop * vec2(1./uAspect, 1.) * wet * .17;
+          glint = wet * smoothstep(.1,.68,h) * max(0.,-.5*drop.x/radius-drop.y/radius);
+        }
+      }
       // Heat haze (4.1, desert): a shimmer in a band round the horizon (the far, hot ground and the
       // mesas), two interfering ripples rising with time, at most a pixel or two; the gun's box on
       // screen is left alone. Folded into this pass's existing fetches: no extra pass.
-      vec2 uv = vUv;
       if (uHazePx > 0.0) {
-        float d = vUv.y - uHorizon;
+        float d = uv.y - uHorizon;
         float m = smoothstep(-uBand, -uBand * 0.2, d) * (1.0 - smoothstep(0.0, uBand * 0.3, d));
-        vec2 gun = smoothstep(uGunMin - 0.02, uGunMin, vUv) * (1.0 - smoothstep(uGunMax, uGunMax + 0.02, vUv));
+        vec2 gun = smoothstep(uGunMin - 0.02, uGunMin, uv) * (1.0 - smoothstep(uGunMax, uGunMax + 0.02, uv));
         m *= 1.0 - gun.x * gun.y;
-        vec2 px = vUv * uRes;
+        vec2 px = uv * uRes;
         float w = sin(px.y * 0.21 - uTime * 7.0 + sin(px.x * 0.013 + uTime * 0.9) * 2.0) * 0.6
                 + sin(px.y * 0.083 + px.x * 0.007 - uTime * 4.3) * 0.4;
         uv += vec2(w, w * 0.4) * uHazePx * m / uRes;
@@ -78,6 +109,29 @@ const GradeShader = {
       col.r = texture2D(tDiffuse, uv + dir).r;
       col.g = texture2D(tDiffuse, uv).g;
       col.b = texture2D(tDiffuse, uv - dir).b;
+      col += glint * (.065 + .6*col);
+
+      // Resolve thin rails, lamp edges and sights in the same pass as the lens.
+      // Blend along high-contrast contours, leave low-contrast surface detail intact.
+      if (uPort > .5) {
+        vec2 stepUV = .78 / uRes;
+        vec3 l = texture2D(tDiffuse, uv-vec2(stepUV.x, 0.)).rgb;
+        vec3 r = texture2D(tDiffuse, uv+vec2(stepUV.x, 0.)).rgb;
+        vec3 b = texture2D(tDiffuse, uv-vec2(0., stepUV.y)).rgb;
+        vec3 t = texture2D(tDiffuse, uv+vec2(0., stepUV.y)).rgb;
+        vec3 Y = vec3(.213, .715, .072);
+        vec2 grad = abs(vec2(dot(l-r,Y), dot(t-b,Y)));
+        float edge = smoothstep(.32, 1., length(grad) / (.045 + dot(col,Y)));
+        vec3 adjacent = mix(l+r, t+b, (grad.x+.01) / (grad.x+grad.y+.02));
+        col = mix(col, min(.5*adjacent, 2.*col+.16), .38*edge);
+        // A short exposure streak on fast pans. Preserve the sight picture.
+        float speed = dot(uSweep, uSweep);
+        if (speed > .035 && r2 > .083) {
+          vec2 offset = vec2(-uSweep.x/uAspect, uSweep.y) * .007;
+          vec3 trail = texture2D(tDiffuse, uv + offset).rgb + texture2D(tDiffuse, uv - offset).rgb;
+          col = mix(col, min(.5*trail, col*1.6+.12), .53*smoothstep(.035,.58,speed)*smoothstep(.083,.48,r2));
+        }
+      }
 
       // Grade: cool shadows, slightly warm highlights, gentle contrast in log-ish space.
       float lum = dot(col, vec3(0.2126, 0.7152, 0.0722));
@@ -113,7 +167,7 @@ const GradeShader = {
 
       // Vignette.
       float vig = (1.0 - smoothstep(0.25, 1.05, sqrt(r2) * 1.15));
-      col *= mix(0.55, 1.0, vig);
+      col *= mix(uPort > .5 ? .80 - .75*uBarrel : .55, 1.0, vig);
 
       // Damage: red edge pulse.
       float edge = smoothstep(0.15, 0.75, sqrt(r2));
@@ -122,7 +176,8 @@ const GradeShader = {
 
       // Film grain.
       float g = hash(vUv * vec2(1931.0, 977.0) + fract(uTime * 7.13)) - 0.5;
-      col += g * 0.035 * (0.35 + lum);
+      // Sensor noise is monochrome, with much less energy in deep shadows.
+      col += g * (uPort > .5 ? (.008 + .04*uBarrel) * sqrt(.004 + max(lum, 0.)) : .035 * (.35 + lum));
 
       col *= 1.0 - uFade;
       // Letterbox.
@@ -137,6 +192,8 @@ const GradeShader = {
 export type Pipeline = 'v4' | 'v37' | 'raw';
 
 export interface LookGrade {
+  /** Port daylight/night profiles share the lens and world contact pass. */
+  port?: boolean;
   /** 0..1 strength of the teal/orange split. */
   split: number;
   teal: [number, number, number];
@@ -163,6 +220,8 @@ export class Renderer {
   renderer: THREE.WebGLRenderer;
   composer: EffectComposer;
   private scenePass: RenderPass;
+  private contacts = contactShade();
+  contactShading = true;
   bloom: UnrealBloomPass;
   grade: ShaderPass;
   weaponPass: RenderPass;
@@ -195,8 +254,13 @@ export class Renderer {
     const w = window.innerWidth;
     const h = window.innerHeight;
     this.composer = new EffectComposer(r);
+    // Both targets can be the world buffer after a pass is toggled or a resize.
+    for (const rt of [this.composer.renderTarget1, this.composer.renderTarget2]) {
+      rt.depthTexture = new THREE.DepthTexture(rt.width, rt.height);
+    }
     this.scenePass = new RenderPass(scene, camera);
     this.composer.addPass(this.scenePass);
+    this.composer.addPass(this.contacts);
 
     this.weaponPass = new RenderPass(weaponScene, weaponCamera);
     this.weaponPass.clear = false;
@@ -233,6 +297,26 @@ export class Renderer {
     return this.pipeline !== 'raw';
   }
 
+  /** The grade and all DOM projections use the same coefficient for this frame. */
+  setBodyCam(weight: number, x = 0, y = 0) {
+    const barrel = this.offscreen ? (this.portLook ? 0.32 : 0.24) * weight : 0;
+    this.camera.userData.barrel = barrel;
+    this.grade.uniforms.uBarrel.value = barrel;
+    this.grade.uniforms.uSweep.value.set(x, y);
+  }
+
+  private get portLook() {
+    return this.pipeline === 'v4' && !!this.look?.grade?.port;
+  }
+
+  /** Camera metering from covered space. No GPU readback or reaction to HUD/muzzle flashes. */
+  adaptExposure(multiplier: number, dt: number) {
+    if (!this.portLook) return;
+    const target = this.look!.exposure * multiplier;
+    const current = this.renderer.toneMappingExposure;
+    this.renderer.toneMappingExposure = THREE.MathUtils.damp(current, target, target < current ? 5 : 2.4, dt);
+  }
+
   /** A level switch draws a new scene. */
   setScene(scene: THREE.Scene) {
     this.scene = scene;
@@ -254,6 +338,9 @@ export class Renderer {
     this.grade.uniforms.uShadowTint.value = l.shadowTint;
     const gr = l.grade;
     const u = this.grade.uniforms;
+    u.uPort.value = this.portLook ? 1 : 0;
+    u.uRainOnLens.value = 0;
+    u.uAberration.value = this.portLook ? 0.00034 : 0.0015;
     u.uSplit.value = gr ? gr.split : 0;
     u.uDesat.value = gr?.desat ?? 0;
     u.uCrush.value = gr?.crush ?? 0;
@@ -380,6 +467,12 @@ export class Renderer {
       return;
     }
     this.grade.uniforms.uTime.value = time;
+    this.contacts.enabled = this.portLook && this.contactShading;
+    if (this.contacts.enabled) {
+      const m = this.camera.projectionMatrix.elements;
+      this.contacts.uniforms.uProjection.value.set(1/m[0], 1/m[5], this.camera.near, this.camera.far);
+      this.contacts.uniforms.tDepth.value = this.composer.readBuffer.depthTexture;
+    }
     this.updateHaze();
     this.composer.render();
   }

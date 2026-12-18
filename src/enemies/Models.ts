@@ -14,6 +14,8 @@ export interface Rig {
   legR: THREE.Group;
   kneeL: THREE.Group;
   kneeR: THREE.Group;
+  /** Independent ankle joints on the port operators. */
+  feet?: { L: THREE.Group; R: THREE.Group };
   tail?: THREE.Group;
   /** 22.0: palm pivots (the merc rig): the IK puts them on the weapon's grips. */
   handL?: THREE.Group;

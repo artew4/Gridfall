@@ -5,6 +5,7 @@ import { launcherProp } from '../../entities/weapons/rpg';
 let SLUNG: THREE.Group | null = null;
 import { setRigGun } from '../../entities/enemies/operators';
 import { Gunner, Runner, type EnemyCtx } from '../Enemy';
+import { portGait } from '../PortGait';
 import type { EnemyLook } from '../../entities/types';
 import { ARMORY, type BotArm } from '../../entities/weapons/armory';
 import type { Combatant } from '../../combat/Team';
@@ -124,6 +125,7 @@ export class ArenaGunner extends Gunner implements ArenaBody {
   /** 12.0: the slide and how far into its pose the rig is. */
   slip = newSlip();
   private slipK = 0;
+  private airPose = 0;
   private made = Infinity;
 
   /**
@@ -180,6 +182,16 @@ export class ArenaGunner extends Gunner implements ArenaBody {
   protected animate(dt: number, ctx: EnemyCtx, speed: number) {
     super.animate(dt, ctx, speed);
     slidePose(this.rig, this.slipK);
+    if (this.rig.feet) {
+      const cs = Math.cos(this.yaw), sn = Math.sin(this.yaw);
+      this.airPose = damp(this.airPose, this.airborne ? 1 : 0, 16, dt);
+      portGait(this.rig, this.walkPhase, this.vel.x * sn + this.vel.z * cs,
+        this.vel.x * cs - this.vel.z * sn, this.crouch, this.slipK, this.airPose);
+      // Cheek against the stock. The head absorbs a little of the recoil
+      // already driving the weapon and both hands.
+      this.rig.head.rotation.z = .085 * this.aimRaise + .022 * Math.sin(this.walkPhase) * Math.min(speed / 4, 1);
+      this.rig.head.rotation.x -= this.gunKick * .88;
+    }
   }
 
   protected onShotProtected(ctx: EnemyCtx, by: Combatant) {

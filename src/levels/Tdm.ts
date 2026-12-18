@@ -3,16 +3,19 @@ import * as THREE from 'three';
 import { recentBlast } from '../combat/Explosives';
 import { heightFogAt } from '../world/HeightFog';
 import type { Game } from '../core/Game';
+import { KEYS } from '../core/Bindings';
 import type { ModeRules, TdmData } from './Level';
 import { Gunner, Runner, type EnemyCtx, type TacticalEnemy } from '../enemies/Enemy';
 import { Squad } from '../enemies/tactics/Squad';
 import { ThinkScheduler } from '../enemies/tactics/Scheduler';
 import { ArenaGunner, ArenaRunner, isArenaBot } from '../enemies/arena/ArenaBots';
+import { PortShadows } from '../enemies/PortShadows';
 import { anchorPosts, roleArm, type ArenaRole, type PostCandidate } from '../enemies/arena/Roles';
 import { ArenaDirector } from '../enemies/arena/ArenaDirector';
 import { Fronts, type FrontMember } from '../enemies/arena/Fronts';
 import { Sensing } from '../enemies/arena/Sensing';
 import { ARENA, applyProfile, newArenaStats, type ArenaCtx, type ArenaStats } from '../enemies/arena/ArenaCtx';
+import { PortPanels } from '../enemies/arena/PortBreach';
 import type { DeathmatchBrain } from '../enemies/arena/DeathmatchAI';
 import type { ArenaMember, Spot } from '../enemies/arena/ArenaDirector';
 import type { ArenaState } from '../enemies/arena/DeathmatchAI';
@@ -23,7 +26,7 @@ import { ARENA_SEE, fogRange } from '../world/Visibility';
 import { RANGED_ONLY, filterRoster, type RosterRequest, type Slot as RosterSlot, type UnitKind } from '../enemies/Roster';
 import { otherTeam, TEAMS, type Combatant, type TeamId } from '../combat/Team';
 import { DESERT_GARRISON } from '../entities/enemies/mercs';
-import { OPERATOR_KITS, type OperatorKit } from '../entities/enemies/operators';
+import { operatorFor, type OperatorKit } from '../entities/enemies/operators';
 import { gunThemeFor, themedArm, themeRigGun } from '../entities/weapons/theme';
 import { ARMORY, dealArm, type BotArm, type WeaponId } from '../entities/weapons/armory';
 import { dealCallsigns } from '../enemies/Callsigns';
@@ -216,6 +219,7 @@ export class TdmRules implements ModeRules {
   ctxs!: Record<TeamId, EnemyCtx>;
   /** Every bot body in the world (both teams, the dying included). */
   bots: TacticalEnemy[] = [];
+  private portShadows: PortShadows | null = null;
   slots: Slot[] = [];
   /** 29.0: the win condition (tickets are respawns; elimination; sudden death): LastStand.ts. */
   rules = new MatchRules(TDM.tickets);
@@ -373,6 +377,7 @@ export class TdmRules implements ModeRules {
   updateIntro(dt: number) {
     if (!this.prepared) return;
     for (const b of this.bots) b.update(dt, this.ctxs[b.team]);
+    this.portShadows?.update(this.bots, this.game.camera.position);
   }
 
   private setup() {
@@ -492,6 +497,7 @@ export class TdmRules implements ModeRules {
     // 42.0: the anchors' posts (the patrol areas are set by now) and each team's size for its role shares.
     this.setupAnchors();
     this.openingSpawns();
+    if (g.player.bodyCam.port) this.portShadows = new PortShadows(g.scene, this.slots.length);
     for (const s of this.slots) this.spawn(s);
     this.showStanding();
   }
@@ -525,7 +531,7 @@ export class TdmRules implements ModeRules {
     g.nav.bias = d.navBias ?? null;
     this.arenaStats = newArenaStats();
     this.brains = [];
-    this.playerSense = TDM.spotting ? new PlayerSense(g.playerUnit) : null;
+    this.playerSense = TDM.spotting ? new PlayerSense(g.playerUnit, g.camera.position) : null;
     g.nav.ensureVaultLinks();
     // The minimap's floor plan comes from the level's collision world: drawn once per level.
     if (this.mapLevel !== g.level) {
@@ -553,6 +559,10 @@ export class TdmRules implements ModeRules {
       onDeath: (v: Combatant, by: Combatant | null) => this.onDeath(v, by),
     } satisfies Partial<EnemyCtx>);
     c.arena = this.directors && this.sensing ? ({ director: this.directors[team], sensing: this.sensing, sched: this.sched, stats: this.arenaStats } satisfies ArenaCtx) : undefined;
+    if (c.arena && g.player.bodyCam.port) {
+      c.arena.oldPort = g.setting === 'oldport';
+      c.arena.panels = new PortPanels(g.destruction);
+    }
     return c;
   }
 
@@ -561,8 +571,9 @@ export class TdmRules implements ModeRules {
     // 27.0: a pad (the opening's squad pad, or the scorer's pick), else the 19.0 forward point or yard.
     const pad: SpawnAt | undefined = this.spawner || this.zoner ? (respawn ? this.pickPad(s.team) : this.openAt.get(s)) : undefined;
     const at = pad?.at ?? ((respawn && this.forwardPoint(s.team)) || this.spawnPoint(s.team));
-    // 20.0: the map's kit (TdmData.kit: the corporate whites on Maglev Terminal), else the night kit.
-    const look = TDM.skins === 'operators' ? OPERATOR_KITS[TDM.force.kit ?? this.data.kit ?? 'night'][s.team] : s.team === 'alpha' ? DESERT_GARRISON : g.level.info.enemies;
+    const look = TDM.skins === 'operators'
+      ? operatorFor(g.setting, s.team, this.slots.indexOf(s), TDM.force.kit ?? this.data.kit)
+      : s.team === 'alpha' ? DESERT_GARRISON : g.level.info.enemies;
     const arena = this.ai === 'arena';
     // 13.0: a gun from the armory for this life (the 6.0 tactical bodies keep their own rifle).
     // 42.0: the role first (its gun follows it): the one its team is furthest below its share of.
@@ -1492,6 +1503,11 @@ export class TdmRules implements ModeRules {
     const g = this.game;
     if (dt <= 0) return;
     const now = this.now;
+    // The full board stays available during countdown, on death and while
+    // holding the existing overview key. Keep objective modes unchanged.
+    const compact = g.player.bodyCam.port && g.player.bodyCam.enabled && this.rules.mode === 'deathmatch'
+      && this.phase !== 'PRE_MATCH' && !this.spectate && g.player.alive && !g.input.keys.has(KEYS.objective);
+    g.tdmHud.root.classList.toggle('port-camera', compact);
     // Who each team fights, and whom it must not shoot through.
     for (const t of TEAMS) {
       const h = this.hostiles[t], f = this.friends[t];
@@ -1505,6 +1521,7 @@ export class TdmRules implements ModeRules {
       else {
         g.countdown.set(this.liveAt - now);
         for (const b of this.bots) b.update(dt, this.ctxs[b.team]);
+        this.portShadows?.update(this.bots, g.camera.position);
         this.zoneVisual?.update(dt, now);
         this.padMesh?.update(dt);
         g.tdmHud.update(dt, g.camera, this.friends[this.side]);
@@ -1520,6 +1537,7 @@ export class TdmRules implements ModeRules {
         { squad: this.squads.omega, ctx: this.ctxs.omega, agents: this.bots.filter((b) => b.team === 'omega') },
       ]);
     for (const b of this.bots) b.update(dt, this.ctxs[b.team]);
+    this.portShadows?.update(this.bots, g.camera.position);
     for (let i = this.bots.length - 1; i >= 0; i--) {
       if (this.bots[i].dead) {
         this.bots[i].dispose(g.scene);
@@ -1608,6 +1626,7 @@ export class TdmRules implements ModeRules {
    */
   private arenaFrame(now: number) {
     const dirs = this.directors!;
+    for (const team of TEAMS) this.ctxs[team].arena!.tactical = this.game.player.tactical;
     const brains = this.brains;
     brains.length = 0;
     for (const b of this.bots) if (b.alive && isArenaBot(b)) brains.push(b.brain);
@@ -1629,7 +1648,11 @@ export class TdmRules implements ModeRules {
     );
     // What anyone sees goes on the team's board (who saw it, from where: the flankers read that).
     for (const v of viewers) {
-      for (const h of this.hostiles[v.self.team]) if (h.alive && v.seen.get(h.uid)?.vis) dirs[v.self.team].sighting(h, now, 'sight', v.self);
+      for (const h of this.hostiles[v.self.team]) {
+        const seen = v.seen.get(h.uid);
+        // A cached visibility flag is not a new position behind a divider.
+        if (h.alive && seen?.vis && (!this.game.player.tactical || seen.last === now)) dirs[v.self.team].sighting(h, now, 'sight', v.self);
+      }
     }
     // 44.0: the lines first (the directors read them), each body where it stands and the sector it was sent to.
     if (this.fronts && !this.winner) this.updateFronts(now);
@@ -2068,6 +2091,8 @@ export class TdmRules implements ModeRules {
 
   private clearBots() {
     const g = this.game;
+    this.portShadows?.dispose();
+    this.portShadows = null;
     for (const b of this.bots) b.dispose(g.scene);
     this.bots.length = 0;
     for (const s of this.slots) s.bot = null;

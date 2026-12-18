@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { Casings } from './Casings';
 import { rand } from '../core/math';
-import type { Surface } from '../world/Collision';
+import type { Collider, RayHit, Surface } from '../world/Collision';
 
 interface P {
   x: number; y: number; z: number;
@@ -163,6 +163,28 @@ export class Particles {
 }
 
 const _bounce = new THREE.Vector3();
+const MARKS = 48;
+const hiddenMark = new THREE.Matrix4().makeScale(0, 0, 0);
+
+/** A dark puncture with torn light fibres. Kept in the same fixed-size ring as scorch marks. */
+function punctureTexture() {
+  const c = document.createElement('canvas');
+  c.width = c.height = 64;
+  const ctx = c.getContext('2d')!;
+  for (const [radius, colour] of [[25, '#7b502b'], [22, '#f5d6a0'], [12, '#25190e']] as const) {
+    ctx.fillStyle = colour;
+    ctx.beginPath();
+    for (let i = 0; i < 32; i++) {
+      const a = i * Math.PI / 16;
+      const r = radius * ((i % 2 ? 0.62 : 1) + 0.15 * Math.sin(i * 42));
+      ctx.lineTo(32 + Math.cos(a) * r, 32 + Math.sin(a) * r);
+    }
+    ctx.fill();
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
 
 /** Combat visual effects: sparks, tracers, impact smoke, ejected shells, scorch decals. */
 export class Effects {
@@ -170,13 +192,17 @@ export class Effects {
   smoke: Particles;
   /** 8.1: brass from kinetic weapons, a fixed instanced pool (Casings.ts). */
   readonly casings: Casings;
+  readonly hulls?: Casings;
   private decals: THREE.InstancedMesh;
-  private decalLife: number[] = [];
+  private paper: THREE.InstancedMesh;
+  private marks = Array.from({ length: MARKS }, () => ({
+    at: new THREE.Vector3(), mesh: null as THREE.InstancedMesh | null, holds: undefined as Collider['holdsMark'],
+  }));
   private decalIdx = 0;
   private dummy = new THREE.Object3D();
   onShellBounce: (pos: THREE.Vector3, strength: number) => void = () => {};
 
-  constructor(scene: THREE.Scene, fog: THREE.FogExp2) {
+  constructor(scene: THREE.Scene, fog: THREE.FogExp2, port = false) {
     this.add = new Particles(scene, 900, true, fog);
     // 90.0: 420 (a blast's smoke and debris on top of a firefight's puffs).
     // (90.1: 520: a rocket's trail too.)
@@ -184,6 +210,10 @@ export class Effects {
 
     this.casings = new Casings(scene, 256);
     this.casings.onBounce = (x, y, z, k) => this.onShellBounce(_bounce.set(x, y, z), k);
+    if (port) {
+      this.hulls = new Casings(scene, 8, 'hull');
+      this.hulls.onBounce = (x, y, z, k) => this.onShellBounce(_bounce.set(x, y, z), k * .36);
+    }
 
     // Scorch decals: dark burn with a hot rim that cools.
     const c = document.createElement('canvas');
@@ -197,21 +227,26 @@ export class Effects {
     ctx.fillRect(0, 0, 64, 64);
     const t = new THREE.CanvasTexture(c);
     const decalMat = new THREE.MeshBasicMaterial({ map: t, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, color: 0x000000 });
-    this.decals = new THREE.InstancedMesh(new THREE.PlaneGeometry(0.22, 0.22), decalMat, 48);
-    this.decals.frustumCulled = false;
-    for (let i = 0; i < 48; i++) {
-      this.decalLife.push(0);
-      this.dummy.position.set(0, -100, 0);
-      this.dummy.updateMatrix();
-      this.decals.setMatrixAt(i, this.dummy.matrix);
+    this.decals = new THREE.InstancedMesh(new THREE.PlaneGeometry(0.22, 0.22), decalMat, MARKS);
+    const paperMat = decalMat.clone();
+    paperMat.color.set(0xffffff);
+    paperMat.map = punctureTexture();
+    this.paper = new THREE.InstancedMesh(this.decals.geometry, paperMat, MARKS);
+    for (const mesh of [this.decals, this.paper]) {
+      mesh.frustumCulled = false;
+      mesh.count = 0;
+      for (let i = 0; i < MARKS; i++) mesh.setMatrixAt(i, hiddenMark);
+      scene.add(mesh);
     }
-    scene.add(this.decals);
   }
 
   clear() {
     this.add.clear();
     this.smoke.clear();
     this.casings.clear();
+    this.hulls?.clear();
+    for (let i = 0; i < MARKS; i++) this.erase(i);
+    this.paper.count = this.decals.count = this.decalIdx = 0;
   }
 
   /** Bright stretched sparks; metal gets a lot more of them. */
@@ -228,7 +263,15 @@ export class Effects {
     }
   }
 
-  impact(pos: THREE.Vector3, normal: THREE.Vector3, surface: Surface) {
+  impact(pos: THREE.Vector3, normal: THREE.Vector3, surface: Surface, collider?: Collider | null) {
+    if (surface === 'cardboard') {
+      this.smoke.spawn({
+        x: pos.x, y: pos.y, z: pos.z, vx: normal.x, vy: 0.35, vz: normal.z,
+        r: 0.68, g: 0.49, b: 0.28, a: 0.5, size: 0.13, grow: 1, life: 0.36, drag: 3,
+      });
+      this.decal(pos, normal, 0.58, collider);
+      return;
+    }
     // Flash at the hit point.
     this.add.spawn({ x: pos.x + normal.x * 0.05, y: pos.y + normal.y * 0.05, z: pos.z + normal.z * 0.05, r: 3, g: 2.2, b: 1.2, size: 0.35, life: 0.06 });
     if (surface === 'metal') {
@@ -259,7 +302,7 @@ export class Effects {
     }
     // Ember that cools on the surface.
     this.add.spawn({ x: pos.x + normal.x * 0.01, y: pos.y + normal.y * 0.01, z: pos.z + normal.z * 0.01, r: 2.5, g: 0.9, b: 0.2, size: 0.05, life: 1.2 });
-    this.decal(pos, normal);
+    this.decal(pos, normal, 1, collider);
   }
 
   /** Enemy hit: electric blue-white sparks and dark coolant spray (they are not entirely human). */
@@ -396,7 +439,7 @@ export class Effects {
    * 90.0: a blast on a face: the flash, the fireball, fragments and sparks, debris thrown up and back
    * down onto that floor, a dust ring along it, the smoke column, the scorch.
    */
-  explosion(pos: THREE.Vector3, normal: THREE.Vector3, scale = 1) {
+  explosion(pos: THREE.Vector3, normal: THREE.Vector3, scale: number, face: RayHit | null) {
     const x = pos.x + normal.x * 0.15, y = pos.y + normal.y * 0.15, z = pos.z + normal.z * 0.15;
     const floor = pos.y + 0.03;
     // The flash: one white-hot sprite for a few frames.
@@ -452,26 +495,46 @@ export class Effects {
         r: 3, g: 1.2, b: 0.3, size: rand(0.015, 0.03), life: rand(0.9, 1.8), gravity: 1.2, drag: 1.2,
       });
     }
-    this.decal(pos, normal, 9 * scale);
+    if (face) this.decal(face.point, face.normal, 9 * scale, face.collider);
   }
 
-  private decal(pos: THREE.Vector3, normal: THREE.Vector3, size = 1) {
+  private erase(i: number) {
+    const mark = this.marks[i];
+    if (!mark.mesh) return;
+    mark.mesh.setMatrixAt(i, hiddenMark);
+    mark.mesh.instanceMatrix.needsUpdate = true;
+    mark.mesh = null;
+    mark.holds = undefined;
+  }
+
+  private decal(pos: THREE.Vector3, normal: THREE.Vector3, size = 1, collider?: Collider | null) {
     const i = this.decalIdx;
-    this.decalIdx = (this.decalIdx + 1) % 48;
+    this.erase(i);
+    this.decalIdx = (this.decalIdx + 1) % MARKS;
+    const mark = this.marks[i];
+    mark.at.copy(pos);
+    mark.holds = collider?.holdsMark;
+    const mesh = mark.mesh = collider?.surface === 'cardboard' ? this.paper : this.decals;
     this.dummy.position.copy(pos).addScaledVector(normal, 0.01);
     this.dummy.lookAt(pos.clone().add(normal));
     this.dummy.rotateZ(rand(0, 6.28));
     const s = rand(0.7, 1.3) * size;
     this.dummy.scale.set(s, s, s);
     this.dummy.updateMatrix();
-    this.decals.setMatrixAt(i, this.dummy.matrix);
-    this.decals.instanceMatrix.needsUpdate = true;
-    this.decalLife[i] = 1;
+    mesh.count = Math.max(mesh.count, i + 1);
+    mesh.setMatrixAt(i, this.dummy.matrix);
+    mesh.instanceMatrix.needsUpdate = true;
   }
 
   update(dt: number) {
     this.add.update(dt);
     this.smoke.update(dt);
     this.casings.update(dt);
+    this.hulls?.update(dt);
+    // Both sides of a pierced wall can disappear in the same shot or later during a collapse.
+    for (let i = 0; i < MARKS; i++) {
+      const m = this.marks[i];
+      if (m.holds && !m.holds(m.at)) this.erase(i);
+    }
   }
 }

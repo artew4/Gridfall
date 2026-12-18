@@ -34,6 +34,145 @@ function noiseFill(ctx: CanvasRenderingContext2D, w: number, h: number, base: [n
   ctx.putImageData(img, 0, 0);
 }
 
+/** Two kraft faces over a strip of exposed corrugation. Printed marks belong to the paper. */
+export function cardboardTexture(port: 'docks' | 'oldport') {
+  const { c, ctx } = canvas(1024, 1024);
+  const rnd = mulberry32(950);
+  const night = port === 'docks';
+  noiseFill(ctx, 1024, 1024, night ? [162, 131, 98] : [166, 132, 99], 37, rnd);
+  // Uneven pulp and water marks. The second texture packs relief into R and
+  // roughness into G, with a smoother finish on clear packaging tape.
+  const { c: packed, ctx: surface } = canvas(512, 512);
+  surface.scale(.5, .5);
+  surface.fillStyle = '#81fc00';
+  surface.fillRect(0, 0, 1024, 1024);
+  for (const size of [8, 24, 76, 254]) {
+    const source = canvas(size, size);
+    noiseFill(source.ctx, size, size, [126, 118, 102], 190, rnd);
+    ctx.globalCompositeOperation = 'soft-light';
+    ctx.globalAlpha = .16;
+    ctx.drawImage(source.c, 0, 0, 1024, 896);
+  }
+  ctx.globalAlpha = 1;
+  ctx.globalCompositeOperation = 'source-over';
+  // Fibres, vertical flutes under the liner and scuffs at the foot.
+  for (let x = 0; x < 1024; x += 6) {
+    ctx.fillStyle = 'rgba(76,39,13,0.07)';
+    ctx.fillRect(x, 0, 2, 896);
+    surface.fillStyle = '#6af600';
+    surface.fillRect(x, 0, 2, 896);
+  }
+  for (let i = 0; i < 6200; i++) {
+    ctx.fillStyle = rnd() < 0.52 ? 'rgba(81,51,26,.18)' : 'rgba(255,235,174,.22)';
+    ctx.fillRect(rnd() * 1024, rnd() * 896, rnd() * 4, rnd() * 1.4);
+  }
+  const dirt = ctx.createLinearGradient(0, 690, 0, 896);
+  dirt.addColorStop(0, 'rgba(64,39,19,0)');
+  dirt.addColorStop(1, 'rgba(56,34,19,.52)');
+  ctx.fillStyle = dirt;
+  ctx.fillRect(0, 690, 1024, 206);
+  const ink = '#483424';
+  for (let sheet = 0; sheet < 2; sheet++) {
+    ctx.save();
+    ctx.translate(512 * sheet, 0);
+    surface.save();
+    surface.translate(512 * sheet, 0);
+    // Two pressure folds and clear packing tape around the base and head.
+    for (const x of [0, 126, 386, 508]) {
+      ctx.fillStyle = x % 4 === 0 ? '#593a27' : 'rgba(69,38,19,.4)';
+      ctx.fillRect(x, 0, 3, 896);
+      ctx.fillStyle = 'rgba(255,235,201,.33)';
+      ctx.fillRect(x + 3, 0, 1, 896);
+      surface.fillStyle = '#13f700';
+      surface.fillRect(x, 0, 4, 896);
+      const shade = ctx.createLinearGradient(x - 15, 0, x + 24, 0);
+      shade.addColorStop(0, 'rgba(40,25,10,0)');
+      shade.addColorStop(.4, 'rgba(40,25,10,.18)');
+      shade.addColorStop(.43, 'rgba(240,209,176,.20)');
+      shade.addColorStop(1, 'rgba(240,209,176,0)');
+      ctx.fillStyle = shade;
+      ctx.fillRect(x - 15, 0, 39, 896);
+    }
+    for (const y of [26, 818]) {
+      surface.fillStyle = '#aa7400';
+      surface.fillRect(0, y, 512, 38);
+      ctx.fillStyle = 'rgba(127,75,31,.44)';
+      ctx.fillRect(0, y, 512, 38);
+      ctx.fillStyle = 'rgba(255,224,153,.48)';
+      ctx.fillRect(0, y + 2, 512, 2);
+      for (let i = 0; i < 35; i++) ctx.fillRect(512 * rnd(), y + 32 * rnd(), 23 * rnd(), 1);
+    }
+    // A broad safety stripe, legible across the hall in either lighting setup.
+    ctx.fillStyle = night ? '#9a3924' : '#7b3627';
+    ctx.fillRect(0, 562, 512, 46);
+    ctx.fillRect(0, 615, 512, 6);
+    ctx.fillStyle = ink;
+    ctx.font = 'bold 18px monospace';
+    ctx.fillText(night ? 'KWS  /  07' : 'PORT  /  03', 26, 797);
+    if (sheet === 0) {
+      ctx.fillStyle = '#e8d9ba';
+      ctx.fillRect(145, 132, 172, 108);
+      ctx.fillStyle = ink;
+      ctx.fillText(night ? 'KAWASAKI' : 'OLD PORT', 158, 158);
+      for (let x = 158; x < 300; x += 3 + Math.floor(rnd() * 5)) ctx.fillRect(x, 176, 1 + rnd() * 3, 46);
+    } else {
+      for (const x of [303, 354]) {
+        ctx.fillRect(x - 8, 151, 16, 68);
+        ctx.beginPath();
+        ctx.moveTo(x, 123);
+        ctx.lineTo(x + 23, 156);
+        ctx.lineTo(x - 23, 156);
+        ctx.fill();
+      }
+      ctx.fillRect(280, 226, 98, 7);
+    }
+    // Print rubs away at the edges. Vary the creases and grit on each sheet.
+    for (let i = 0; i < 980; i++) {
+      ctx.fillStyle = 'rgba(195,153,109,.42)';
+      ctx.fillRect(rnd() * 512, 561 + rnd() * 63, 1 + rnd() * 7, rnd() * 2);
+    }
+    for (let i = 0; i < 48; i++) {
+      const x = rnd() * 512, y = 890 - rnd() ** 2 * 170;
+      const r = 6 + rnd() * 36;
+      const mark = ctx.createRadialGradient(x, y, 0, x, y, r);
+      mark.addColorStop(0, 'rgba(49,31,14,.23)');
+      mark.addColorStop(1, 'rgba(49,31,14,0)');
+      ctx.fillStyle = mark;
+      ctx.fillRect(x-r, y-r, 2*r, 2*r);
+    }
+    for (let i = 0; i < 34; i++) {
+      const x = rnd() < .5 ? 2 : 511, y = 68 + rnd() * 754;
+      const dx = (x === 2 ? 1 : -1) * (8 + 116 * rnd() ** 2);
+      const dy = (rnd() - .5) * 112;
+      for (const g of [ctx, surface]) {
+        g.beginPath();
+        g.moveTo(x, y);
+        g.lineTo(x + dx * .37, y + dy * .4 + 2);
+        g.lineTo(x + dx, y + dy);
+        g.strokeStyle = g === ctx ? 'rgba(68,45,20,.34)' : '#45eb00';
+        g.lineWidth = 2;
+        g.stroke();
+        g.translate(0, 2);
+        g.strokeStyle = g === ctx ? 'rgba(255,238,202,.29)' : '#cacb00';
+        g.stroke();
+        g.translate(0, -2);
+      }
+    }
+    ctx.restore();
+    surface.restore();
+  }
+  ctx.fillStyle = '#e6bc81';
+  ctx.fillRect(0, 896, 1024, 128);
+  ctx.strokeStyle = '#744729';
+  ctx.lineWidth = 2;
+  for (let y = 914; y < 1024; y += 14) {
+    ctx.beginPath();
+    for (let x = 0; x <= 1024; x += 4) ctx.lineTo(x, y + (x % 8 ? 5 : -5));
+    ctx.stroke();
+  }
+  return { map: tex(c), surface: tex(packed, false) };
+}
+
 /** Streaks of grime running down from window sills, the signature of old rainy concrete. */
 function grime(ctx: CanvasRenderingContext2D, w: number, h: number, rnd: () => number, count: number) {
   for (let i = 0; i < count; i++) {

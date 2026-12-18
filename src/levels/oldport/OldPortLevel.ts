@@ -3,6 +3,8 @@ import type { Game } from '../../core/Game';
 import type { Weapon } from '../../player/Weapon';
 import type { FrameInfo, IntroLike, LevelData, LevelInfo, LevelLook, LevelRuntime } from '../Level';
 import { buildOldPort, type OldPortResult } from './OldPort';
+import { PortGunLight, portSky } from '../PortLighting';
+import { addPortDetails } from '../PortDetails';
 import { BASE, PORT_TERRAIN, QUAY_X, WH, X_W, Z_END, DOCK, OLDPORT_AI, OLDPORT_TEAM_SIZE, OLDPORT_TICKETS, LANE_STRICT, LANE_WEIGHTS, GANGWAY_HEADS, HIGH_GROUND, UNDER_HVAS, forwardOf, inBase, laneOf, lanesOf, navCost, SPAWN_PADS, SPAWN_ZONES } from './OldPortLayout';
 import { hazeTexture, rippleNormalTexture } from './textures';
 import { buildGodRays, type GodRays } from '../jungle/GodRays';
@@ -40,39 +42,6 @@ export const SUN_DIR = new THREE.Vector3(0.58, 0.74, 0.34).normalize();
 const HAZE = '#d3dbdf';
 const FOG_DENSITY = 0.0062;
 
-/** A sky dome: zenith blue to a pale horizon, a warm glow round the sun. No fog (it is the horizon). */
-function skyDome() {
-  const mat = new THREE.ShaderMaterial({
-    uniforms: { uSun: { value: SUN_DIR.clone() }, uZenith: { value: new THREE.Color('#7fa6cc') }, uHorizon: { value: new THREE.Color(HAZE) }, uSunTint: { value: new THREE.Color('#fff1d6') } },
-    vertexShader: /* glsl */ `
-      varying vec3 vDir;
-      void main() {
-        vDir = normalize(position);
-        vec4 p = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-        gl_Position = p.xyww;
-      }`,
-    fragmentShader: /* glsl */ `
-      uniform vec3 uSun, uZenith, uHorizon, uSunTint;
-      varying vec3 vDir;
-      void main() {
-        float h = clamp(vDir.y, 0.0, 1.0);
-        vec3 c = mix(uHorizon, uZenith, pow(h, 0.55));
-        float s = max(dot(normalize(vDir), uSun), 0.0);
-        c = mix(c, uSunTint, pow(s, 12.0) * 0.45);
-        c += uSunTint * pow(s, 900.0) * 1.2;
-        gl_FragColor = vec4(c, 1.0);
-      }`,
-    side: THREE.BackSide,
-    depthWrite: false,
-    fog: false,
-  });
-  const m = new THREE.Mesh(new THREE.SphereGeometry(900, 32, 16), mat);
-  m.renderOrder = -10;
-  m.frustumCulled = false;
-  m.name = 'sky';
-  return m;
-}
-
 /** A cloth flag on a pole: a small grid waved on the CPU (a few dozen vertices). */
 class Flag {
   mesh: THREE.Mesh;
@@ -108,12 +77,12 @@ export class OldPortLevel implements LevelRuntime {
   readonly info = OLDPORT_INFO;
   data: LevelData;
   readonly look: LevelLook = {
-    exposure: 1.0,
+    exposure: 1.02,
     bloom: { strength: 0.22, radius: 0.5, threshold: 1.35 },
     shadows: true,
-    shadowTint: [0.004, 0.006, 0.012],
+    shadowTint: [0.003, 0.004, 0.006],
     // Neutral: a whisper of warmth in the light and of blue in the shade; no crush, low contrast.
-    grade: { split: 1, teal: [0.002, 0.006, 0.012], warm: [1.04, 1.0, 0.95], sat: 0.96, desat: 0.06, crush: 0.04, contrast: 0.05, hi: [0.25, 1.6], shadow: [0.93, 0.97, 1.05], lo: 0.12 },
+    grade: { port: true, split: 1, teal: [.001, .003, .005], warm: [1.02, 1, .98], sat: .91, desat: .16, contrast: .045, hi: [.28, 1.6], shadow: [.94, .99, 1.03], lo: .12 },
   };
   flash = 0;
   port: OldPortResult;
@@ -124,6 +93,7 @@ export class OldPortLevel implements LevelRuntime {
   private mist: THREE.Mesh[] = [];
   private flags: Flag[] = [];
   private indoors = 0;
+  private gunLight: PortGunLight;
   /** Bodies that went into the sea (the fence should make this 0; DEV counter). */
   drowned = 0;
 
@@ -133,11 +103,13 @@ export class OldPortLevel implements LevelRuntime {
     game.col.terrain = PORT_TERRAIN;
     game.fog.color.set(HAZE);
     game.fog.density = FOG_DENSITY;
-    s.add(skyDome());
+    const sky = portSky(HAZE, SUN_DIR);
+    s.add(sky);
+    this.gunLight = new PortGunLight(game, SUN_DIR);
 
     // Light: a bright sky (it fills the shade: no black shadows), the sun with soft static shadows.
-    s.add(new THREE.HemisphereLight(0xc2d4e8, 0x8f8070, 0.85));
-    this.sun = new THREE.DirectionalLight(0xffeed6, 3.9);
+    s.add(new THREE.HemisphereLight(0xc2d6e8, 0x91806e, 0.81));
+    this.sun = new THREE.DirectionalLight(0xffeed6, 4.25);
     this.sun.position.copy(SUN_DIR).multiplyScalar(170);
     this.sun.target.position.set(0, 0, 0);
     this.sun.castShadow = true;
@@ -147,14 +119,15 @@ export class OldPortLevel implements LevelRuntime {
     sc.near = 20;
     sc.far = 360;
     this.sun.shadow.mapSize.set(2048, 2048);
-    this.sun.shadow.bias = -0.0005;
-    this.sun.shadow.normalBias = 0.05;
+    this.sun.shadow.bias = -0.00026;
+    this.sun.shadow.normalBias = 0.035;
     this.sun.shadow.radius = 2;
     s.add(this.sun, this.sun.target);
 
     // 91.0: its warehouse's yard wall and ends, and the yards' stone walls, break.
     // 93.0: and its scaffold towers come down.
     this.port = buildOldPort(s, game.col, SUN_DIR, game.destruction, game.collapse);
+    addPortDetails(s, 'oldport');
     if (this.port.laneProblems.length) console.warn('[oldport] nav nodes or lanes on blocked floor', this.port.laneProblems);
 
     // Sun shafts through the broken skylights onto the upper floor.
@@ -188,19 +161,15 @@ export class OldPortLevel implements LevelRuntime {
     // Image-based light from the sky and a warm-grey ground, once (for steel, glass and the sea).
     const pmrem = new THREE.PMREMGenerator(game.renderer.renderer);
     const envScene = new THREE.Scene();
-    envScene.add(skyDome());
+    envScene.add(sky.clone());
     const ground = new THREE.Mesh(new THREE.CircleGeometry(800, 24), new THREE.MeshBasicMaterial({ color: 0x8e8a82 }));
     ground.rotation.x = -Math.PI / 2;
     ground.position.y = -1;
     envScene.add(ground);
     this.env = pmrem.fromScene(envScene, 0.02, 0.1, 1000);
-    envScene.traverse((o) => {
-      const mm = o as THREE.Mesh;
-      if (mm.isMesh) {
-        mm.geometry.dispose();
-        (mm.material as THREE.Material).dispose();
-      }
-    });
+    // The sky clone shares the live scene's geometry, material and noise map.
+    ground.geometry.dispose();
+    ground.material.dispose();
     s.environment = this.env.texture;
     s.environmentIntensity = 0.4;
     game.weaponScene.environment = this.env.texture;
@@ -217,7 +186,7 @@ export class OldPortLevel implements LevelRuntime {
       nav: { ...d.nav, cost: navCost },
       spawns: d.survival,
       perches: [],
-      coverPoints: [],
+      coverPoints: d.coverPoints,
       cabinets: [],
       medkits: [],
       breakables: [],
@@ -275,6 +244,8 @@ export class OldPortLevel implements LevelRuntime {
     for (let i = 0; i < this.mist.length; i++) this.mist[i].position.z = Math.sin(t * 0.02 + i * 1.7) * 40;
     for (const fl of this.flags) fl.update(t);
     this.indoors = damp(this.indoors, this.inside(f.camPos) ? 1 : 0, 6, f.rawDt);
+    this.gunLight.update(f.camPos, f.rawDt);
+    game.renderer.adaptExposure(1 + .34 * this.indoors, f.rawDt);
     game.audio.setWind(0.12, this.indoors);
     this.drown();
   }
@@ -297,9 +268,7 @@ export class OldPortLevel implements LevelRuntime {
   }
 
   lightWeapon(weapon: Weapon) {
-    weapon.setKey(2.2 - this.indoors * 0.9);
-    weapon.fillLight.color.setRGB(0.85, 0.9, 1.0);
-    weapon.fillLight.intensity = 0.35;
+    this.gunLight.apply(weapon);
   }
 
   titleCamera(cam: THREE.PerspectiveCamera, t: number) {

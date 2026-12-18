@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { CollisionWorld } from '../world/Collision';
+import { projectMarker } from '../player/BodyCam';
 
 const _v = new THREE.Vector3();
 const _p = new THREE.Vector3();
@@ -57,7 +58,7 @@ export class Marker {
       this.occT = 0.25;
       this.occluded = !this.col.lineOfSight(camera.position, anchor);
     }
-    _v.copy(anchor).project(camera);
+    projectMarker(_v.copy(anchor), camera);
     const w = window.innerWidth, h = window.innerHeight;
     const behind = _v.z > 1;
     let x = (_v.x * 0.5 + 0.5) * w;

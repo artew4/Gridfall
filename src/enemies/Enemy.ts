@@ -248,7 +248,8 @@ export abstract class Enemy implements Combatant {
       if (tca < 0) continue;
       const d2 = oc.lengthSq() - tca * tca;
       if (d2 > h.r * h.r) continue;
-      const t = tca - Math.sqrt(h.r * h.r - d2);
+      // A round emerging from a sheet can start inside a hit sphere.
+      const t = Math.max(0, tca - Math.sqrt(h.r * h.r - d2));
       if (!best || t < best.dist) best = { dist: t, mult: h.mult, point: origin.clone().addScaledVector(dir, t), head: h.mult > 1.5 };
     }
     return best;
@@ -553,7 +554,9 @@ export abstract class Enemy implements Combatant {
     r.root.rotation.y = this.yaw;
     r.body.rotation.x += this.leanX.value * 0.06;
     r.body.rotation.z += this.leanZ.value * 0.06;
-    const f = this.flash;
+    // At a port corner the arena flash used to bleach the entire uniform for several frames.
+    // Retain a small hit cue alongside the flinch. Other modes keep their original feedback.
+    const f = this.flash * (ctx.arena?.tactical ? 0.016 : 1);
     r.armorMat.emissive.setRGB(f * 2.5, f * 2.5, f * 2.5);
     r.clothMat.emissive.setRGB(f * 1.2, f * 1.2, f * 1.2);
     // Visor lights up on emergence.

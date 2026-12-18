@@ -1,9 +1,12 @@
 import * as THREE from 'three';
-import { Spring, damp, clamp, easeInOut, easeOut, lerp, rand } from '../core/math';
+import { Spring, damp, clamp, easeInOut, easeOut, lerp, rand, smoothstep } from '../core/math';
 import { flashTexture, makeAmmoDisplay } from '../world/Textures';
 import type { AudioEngine } from '../audio/AudioEngine';
 import { reloadKind } from '../audio/ReloadSynth';
 import type { Player } from './Player';
+import { MountSpring } from './BodyCam';
+import { PortHands } from './PortHands';
+import { addPortGunDetails } from '../entities/weapons/PortGunDetails';
 import type { WeaponSpec } from '../entities/types';
 import { KITSUNE_9 } from '../entities/weapons/kitsune9';
 import { gunMats, stripColour, type GunTheme } from '../entities/weapons/theme';
@@ -12,6 +15,7 @@ import { gunModelsGen } from '../entities/weapons/models';
 
 /** 54.1: a gun built and put aside: its parts by parent, the magazine's rest, its flash. */
 interface BuiltGun {
+  hands: PortHands | null;
   gun: THREE.Object3D[];
   slide: THREE.Object3D[];
   mag: THREE.Object3D[];
@@ -22,6 +26,12 @@ interface BuiltGun {
 
 /** The reload timeline below is authored for this length and scaled to each weapon's. */
 const BASE_RELOAD = 1.35;
+const _sight = new THREE.Vector3();
+const _aim = new THREE.Vector3();
+const _swing = new THREE.Quaternion();
+const _forward = new THREE.Vector3(0, 0, -1);
+const DEFAULT_KEY = new THREE.Vector3(-1, 2, 0.6);
+const DEFAULT_RIM = new THREE.Vector3(1.5, 0.5, -1.5);
 
 /**
  * The player's viewmodel. Lives in its own scene rendered on top of the world, so it never clips
@@ -44,6 +54,7 @@ export class Weapon {
    * programs with them, so the next swap compiled them again: a 250 ms freeze on the spawn's picker).
    */
   private built = new Map<WeaponSpec, BuiltGun>();
+  private hands: PortHands | null = null;
   reloading = false;
   private reloadT = 0;
   private autoReloadT = 0;
@@ -54,6 +65,8 @@ export class Weapon {
   /** Time since the last shot (drives the pump cycle); Infinity when idle. */
   private cycleT = Infinity;
   private cycleSound = false;
+  private spent = false;
+  onPumpEject: () => void = () => {};
   /** Rounds loaded so far in a one-at-a-time reload. */
   private loaded = 0;
   private loadTilt = 0;
@@ -73,8 +86,16 @@ export class Weapon {
     this.rig.hemi.intensity = v.hemi;
     this.rig.key.color.set(v.key);
     this.rig.key.intensity = v.keyI;
+    this.rig.key.position.copy(DEFAULT_KEY);
     this.rig.rim.color.set(v.rim);
     this.rig.rim.intensity = v.rimI;
+    this.rig.rim.position.copy(DEFAULT_RIM);
+  }
+
+  /** Directions to the level's lights, expressed in the weapon camera's frame. */
+  setLightDirections(key: THREE.Vector3, rim: THREE.Vector3) {
+    this.rig.key.position.copy(key).normalize();
+    this.rig.rim.position.copy(rim).normalize();
   }
 
   /** Scale the key light (a level dims it indoors or in a storm). */
@@ -84,6 +105,10 @@ export class Weapon {
   private kickZ = new Spring(260, 20);
   private kickRot = new Spring(220, 17);
   private kickSide = new Spring(200, 18);
+  private readonly shoulder = new MountSpring();
+  private readonly seating = new MountSpring();
+  private exertion = 0;
+  private tuck = 0;
   private slideS = new Spring(900, 40);
   private swayX = 0;
   private swayY = 0;
@@ -117,10 +142,10 @@ export class Weapon {
     scene.add(hemi);
     // Cool key from above-left, magenta rim from behind-right: reads as street light on gunmetal.
     const key = new THREE.DirectionalLight(0xa8b8ff, 2.2);
-    key.position.set(-1, 2, 0.6);
+    key.position.copy(DEFAULT_KEY);
     scene.add(key);
     const rim = new THREE.DirectionalLight(0xff5ac8, 1.6);
-    rim.position.set(1.5, 0.5, -1.5);
+    rim.position.copy(DEFAULT_RIM);
     scene.add(rim);
     this.rig = { hemi, key, rim };
     this.fillLight = new THREE.PointLight(0xff40c0, 0, 3, 1.0);
@@ -166,11 +191,15 @@ export class Weapon {
       this.mag.position.copy(kept.magRest);
       this.flashes = kept.flashes;
       this.flashTex = kept.flashTex;
+      this.hands = kept.hands;
       this.dress(spec);
       return;
     }
     const mats = gunMats(theme, team);
-    spec.build({ gun: this.gun, slide: this.slide, mag: this.mag, display: this.ammoDisplay.texture, mats });
+    const build = { gun: this.gun, slide: this.slide, mag: this.mag, display: this.ammoDisplay.texture, mats };
+    spec.build(build);
+    if (theme === 'port') addPortGunDetails(spec, build);
+    this.hands = theme === 'port' ? new PortHands(spec, this.gun, this.slide, this.mag, mats) : null;
     this.magRest.copy(this.mag.position);
     // Muzzle flash: two crossed additive cards with a hot core, at the weapon's muzzle.
     const [fx, fy, fz] = spec.flash.at;
@@ -205,7 +234,7 @@ export class Weapon {
       });
       for (const m of replaced) if (!used.has(m)) m.dispose();
     }
-    this.built.set(spec, { gun: [], slide: [], mag: [], magRest: this.magRest.clone(), flashes: this.flashes, flashTex: this.flashTex });
+    this.built.set(spec, { hands: this.hands, gun: [], slide: [], mag: [], magRest: this.magRest.clone(), flashes: this.flashes, flashTex: this.flashTex });
     this.dress(spec);
   }
 
@@ -270,6 +299,7 @@ export class Weapon {
     for (const m of mats) m.dispose();
     for (const t of texs) t.dispose();
     this.built.clear();
+    this.hands = null;
     this.flashTex = null;
     this.slide.clear();
     this.mag.clear();
@@ -318,6 +348,23 @@ export class Weapon {
     return out.set(p[0] + (-a.sight[0] - rx) * ads, p[1] + (-a.sight[1] - ry) * ads, p[2] + (a.z - rz) * ads);
   }
 
+  /**
+   * Draw a tracer from the actual flash, including this frame's sway, cant and kick.
+   * The weapon is rendered through a different lens. Preserve its screen location
+   * at the same depth when placing the effect in the world. The common barrel pass
+   * then moves both together. Gameplay rays still leave from the aiming axis.
+   */
+  effectPoint(cam: THREE.PerspectiveCamera, part: 'muzzle' | 'shell', out: THREE.Vector3) {
+    const { flash, shell, rest } = this.spec;
+    if (part === 'muzzle') out.set(...flash.at);
+    else out.set(shell[0] - rest[0], shell[1] - rest[1], shell[2] - rest[2]);
+    this.camera.worldToLocal(this.gun.localToWorld(out));
+    const scale = this.camera.projectionMatrix.elements[5] / cam.projectionMatrix.elements[5];
+    out.x *= scale;
+    out.y *= scale;
+    return cam.localToWorld(out);
+  }
+
   /** 0 = put away, 1 = ready. */
   get readiness() {
     return this.raise;
@@ -357,12 +404,15 @@ export class Weapon {
     this.ammo--;
     const k = this.spec.kick;
     this.cycleT = 0;
+    this.spent = !!this.hands && !!this.spec.cycle;
     this.cooldown = this.spec.fireInterval;
     this.kickZ.impulse(k.z);
     this.kickRot.impulse(k.rot + rand(-k.rotJitter, k.rotJitter));
     this.kickSide.impulse(rand(-k.side, k.side));
+    this.shoulder.velocity += Math.min(120, 62 * Math.sqrt(k.z));
+    if (this.hands) this.exertion = Math.min(1, this.exertion + .24);
     this.slideS.value = k.slide;
-    this.flashT = 0.05;
+    this.flashT = this.hands ? 0.038 : 0.05;
     for (const f of this.flashes) {
       f.visible = true;
       f.rotation.z = rand(0, Math.PI * 2);
@@ -390,9 +440,17 @@ export class Weapon {
 
   reset() {
     this.ammo = this.spec.mag;
+    this.shoulder.reset();
+    this.seating.reset();
+    this.exertion = this.tuck = 0;
     this.reloading = false;
     this.autoReloadT = 0;
     this.cycleT = Infinity;
+    this.spent = false;
+    this.rackAfter = false;
+    this.flashT = this.flashLight.intensity = 0;
+    for (const f of this.flashes) f.visible = false;
+    this.hands?.reset();
     this.loadTilt = 0;
     this.ammoDisplay.draw(this.ammo, this.spec.mag, false);
   }
@@ -417,7 +475,10 @@ export class Weapon {
     this.flashT -= dt;
     const flashOn = this.flashT > 0;
     for (const f of this.flashes) f.visible = flashOn;
-    this.flashLight.intensity = flashOn ? 3.5 : 0;
+    this.flashLight.intensity = this.hands ? Math.max(0, this.flashT) * 175 : flashOn ? 3.5 : 0;
+    if (this.hands && flashOn && this.flashes.length) {
+      (this.flashes[0].material as THREE.MeshBasicMaterial).opacity = Math.min(1, this.flashT * 37);
+    }
 
     // Reload timeline.
     let rTilt = 0;
@@ -462,6 +523,7 @@ export class Weapon {
       rTilt = t < 0.2 ? easeOut(t / 0.2) : t > 1.12 ? 1 - easeInOut((t - 1.12) / (BASE_RELOAD - 1.12)) : 1;
       if (t > 0.22 && this.reloadStage === 0) {
         this.reloadStage = 1;
+        if (this.hands) this.seating.velocity -= 17;
         this.audio.reload('out', this.reloadKind);
       }
       if (t > 0.22 && t < 0.5) magY = -easeOut((t - 0.22) / 0.28) * 0.25;
@@ -469,13 +531,15 @@ export class Weapon {
       else if (t >= 0.6 && t < 0.82) magY = -0.25 * (1 - easeOut((t - 0.6) / 0.22));
       if (t > 0.82 && this.reloadStage === 1) {
         this.reloadStage = 2;
+        if (this.hands) this.seating.velocity += 42;
         this.audio.reload('in', this.reloadKind);
         this.kickZ.impulse(-0.8);
         this.ammo = this.spec.mag;
         this.ammoDisplay.draw(this.ammo, this.spec.mag, false);
       }
-      if (t > 0.98 && this.reloadStage === 2) {
+      if (t > 0.98 && this.reloadStage === 2 && (!this.hands || this.rackAfter)) {
         this.reloadStage = 3;
+        if (this.hands) this.seating.velocity -= 29;
         this.audio.reload('rack', this.reloadKind);
         this.slideS.value = 0.035;
         this.kickRot.impulse(-4);
@@ -490,8 +554,8 @@ export class Weapon {
     this.slide.position.z = Math.max(0, this.slideS.value);
     // Pump action: the fore-end comes back and goes forward again after each shot.
     const cy = this.spec.cycle;
+    this.cycleT += dt;
     if (cy) {
-      this.cycleT += dt;
       const t = this.cycleT - cy.start;
       let z = 0;
       if (t > 0 && t < cy.back) z = cy.travel * easeOut(t / cy.back);
@@ -503,6 +567,9 @@ export class Weapon {
       if (this.cycleT < cy.start) this.cycleSound = false;
       this.slide.position.z = z;
     }
+
+    const pose = this.hands?.update(dt, this.reloading ? this.reloadT : -1, this.rackAfter, this.cycleT, this.ammo);
+    if (pose) rTilt = pose.tilt;
 
     // Sway lags behind mouse movement; bob follows footsteps.
     this.swayX = damp(this.swayX, clamp(-mouseDX * 0.0004, -0.03, 0.03), 10, dt);
@@ -521,25 +588,87 @@ export class Weapon {
     // added on top and mostly fade out (a steadied gun still drifts a little behind the mouse); the
     // kick springs are scaled down so the sight doesn't jump off the target.
     const e = player.ads;
-    const loose = 1 - 0.85 * e;
+    const rig = player.bodyCam;
+    const port = rig.portBlend;
+    const loose = (1 - lerp(0.85, 1, rig.blend) * e) * (1 - port);
+    // Keep the gun's apparent size under the wider lens. No sprint or recoil FOV here.
+    this.camera.fov = 58 * lerp(1, 0.88, e) + 7 * rig.weight;
+    this.camera.updateProjectionMatrix();
     const [rx, ry, rz] = this.spec.rest;
     const a = this.spec.ads;
-    const hx = rx + this.sprintBlend * -0.02;
-    const hy = ry - lowered * 0.32 - this.sprintBlend * 0.04 - rTilt * 0.03;
-    const hz = rz + this.sprintBlend * 0.03;
+    const extended = pose && this.spec.sound === 'pistol' ? (1 - pose.tilt) * (1 - this.sprintBlend) : 0;
+    const hx = rx + this.sprintBlend * -0.02 + (pose?.x ?? 0) - 0.012 * extended;
+    const hy = ry - lowered * 0.32 - this.sprintBlend * 0.04 + (pose?.y ?? -rTilt * 0.03) + 0.032 * extended;
+    const hz = rz + this.sprintBlend * 0.03 + (pose?.z ?? 0) - 0.041 * extended;
+    // At chest height the grip sits closer to centre. Long guns swing in
+    // across the vest, the shoulder-mounted tube has less freedom to move.
+    const carry = port * (1 - e) * this.raise * (1 - player.mantleK) * (1 - 0.7 * rTilt) * (this.spec.launcher ? 0.5 : 1);
+    const reach = Math.min(1, -this.spec.flash.at[2] / 0.62);
+    // Shorten the hold near a surface, returning to the regular grip as the
+    // gun comes on target. A reload has its own travel and keeps both grips.
+    const clearance = lerp(.58, .92, reach);
+    const near = 1 - smoothstep(.32, clearance, rig.clearance);
+    this.tuck = damp(this.tuck, near * port, 14, dt);
+    const tuck = this.tuck * carry * (1 - rTilt) * (1 - this.sprintBlend);
+    // A hard seat sends a brief impulse through the support hand. Fire and
+    // exertion pull the working area inwards, keeping the catch on its clock.
+    this.exertion = Math.max(this.exertion - dt * .34, player.trauma, (1 - player.stamina.frac) * .68);
+    const press = pose ? this.exertion * rTilt * (1 - e) : 0;
+    const seat = pose ? this.seating.step(0, dt, 18, 35) * (1 - e) : 0;
     this.root.position.set(
-      lerp(hx, -a.sight[0], e) + (this.swayX + bx) * loose,
-      lerp(hy, -a.sight[1], e) + (this.swayY + by + idle + player.landDip.value * 0.05) * loose,
-      lerp(hz, a.z, e),
+      lerp(hx, -a.sight[0], e) + (this.swayX + bx) * loose + (rig.handX - 0.035) * carry - .018 * press + .022 * tuck,
+      lerp(hy, -a.sight[1], e) + (this.swayY + by + idle + player.landDip.value * 0.05) * loose + (rig.handY + 0.027) * carry
+        + .011 * seat + .013 * press - .021 * tuck,
+      lerp(hz, a.z, e) + (rig.handZ + 0.014) * carry + .048 * tuck + .022 * press,
     );
     this.root.rotation.set(
-      lerp(lowered * -0.9 + this.sprintBlend * -0.35 + rTilt * 0.3, 0, e) + this.swayY * 2 * loose,
-      lerp(0.07 + this.sprintBlend * 0.5, 0, e) + this.swayX * 3 * loose,
-      lerp(rTilt * 0.55 + this.sprintBlend * 0.2, 0, e) + this.swayX * 2 * loose,
+      lerp(lowered * -0.9 + this.sprintBlend * -0.35 + (pose?.pitch ?? rTilt * 0.3), 0, e) + this.swayY * 2 * loose
+        + (rig.handPitch + 0.014 + this.sprintBlend * 0.095) * carry - .33 * tuck + .024 * seat,
+      lerp(0.07 + this.sprintBlend * 0.5 + (pose?.yaw ?? 0), 0, e) + this.swayX * 3 * loose
+        + (rig.handYaw + 0.05 * reach - this.sprintBlend * 0.08) * carry + .13 * tuck,
+      lerp((pose?.roll ?? rTilt * 0.55) + this.sprintBlend * 0.2, 0, e) + this.swayX * 2 * loose + rig.weight * 0.065 - rig.roll * 0.6 * (rig.port ? 1 - e : 1)
+        + (rig.handRoll + 0.085 * reach) * carry + .16 * tuck - .057 * press - .023 * seat,
     );
-    const kick = lerp(1, 0.4, e);
-    this.gun.position.set(this.kickSide.value * 0.001 * kick, this.kickRot.value * 0.0006 * kick, this.kickZ.value * 0.025 * kick);
-    this.gun.rotation.set(this.kickRot.value * 0.02 * kick, this.kickSide.value * 0.01 * kick, this.kickSide.value * 0.015 * kick);
+    // A quick rearward impulse and a smaller rebound. The muzzle climbs
+    // around the grip at the hip. At full ADS recoil travels along the sight
+    // axis, leaving the view and the next shot to the gameplay recoil.
+    if (port) this.shoulder.step(0, dt, 22, 34);
+    else this.shoulder.reset();
+    const rear = this.shoulder.value * port;
+    const flip = rear * (1 - e);
+    const kick = lerp(1, 0.4, e) * (1 - port * (1 - rTilt * (1 - e)));
+    this.gun.position.set(this.kickSide.value * 0.001 * kick, this.kickRot.value * 0.0006 * kick + 0.004 * flip,
+      this.kickZ.value * 0.025 * kick + rear * lerp(0.031, 0.014, e));
+    this.gun.rotation.set(this.kickRot.value * 0.02 * kick + flip * (0.082 - 0.034 * reach),
+      this.kickSide.value * 0.01 * kick, this.kickSide.value * 0.015 * kick + 0.021 * flip);
+    if (rig.blend && e) {
+      // Pivot the visual kick around the sight when shouldered. Real recoil
+      // continues to move the world camera and the next shot together.
+      _sight.set(...a.sight).applyQuaternion(this.gun.quaternion).add(this.gun.position);
+      this.gun.position.x += (a.sight[0] - _sight.x) * rig.blend * e;
+      this.gun.position.y += (a.sight[1] - _sight.y) * rig.blend * e;
+    }
+
+    if (port) {
+      // Rotate the whole mount around the lens. Projecting the gameplay ray
+      // through the weapon FOV first keeps the dot and target coincident even
+      // when the two cameras have different zoom and the chest is rolling.
+      _swing.setFromAxisAngle(_forward, -0.052 * port * e);
+      this.root.position.applyQuaternion(_swing);
+      this.root.quaternion.premultiply(_swing);
+      const proj = this.camera.projectionMatrix.elements;
+      _aim.set(rig.aimX / proj[0], rig.aimY / proj[5], -1).normalize();
+      _swing.setFromUnitVectors(_forward, _aim);
+      this.root.position.applyQuaternion(_swing);
+      this.root.quaternion.premultiply(_swing);
+    }
+    this.hands?.fitSleeves();
+    // Only the rearward stroke following a shot clears a spent hull.
+    // Chambering after an empty reload is another stroke with nothing to eject.
+    if (this.spent && cy && this.cycleT >= cy.start + .64 * cy.back) {
+      this.spent = false;
+      if (!this.holstered && this.root.visible && player.alive) this.onPumpEject();
+    }
 
     // Strip glow tracks remaining ammo, flashing red when low.
     // 21.0: in the theme's own colour (the corporate LED dimmer than the blaster neon), none on military.

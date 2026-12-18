@@ -139,6 +139,7 @@ export class Rubble {
         const top = h.floor + h.h * 0.85;
         h.col = this.col.add(x - c / 2, h.floor, z - c / 2, x + c / 2, top, z + c / 2, 'concrete');
         h.col.vault = top - h.floor <= 1.05;
+        h.col.fragment = true;
         h.built = h.h;
         out.push(new THREE.Vector3(x, h.floor, z));
       }

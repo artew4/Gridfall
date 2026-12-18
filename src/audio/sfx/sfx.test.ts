@@ -1,8 +1,29 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { AudioEngine } from '../AudioEngine';
 import { DESIGNS } from './Designs';
 import { Rng } from './Dsp';
 
 describe('63.0: the sound effects (Designs)', () => {
+  it('cardboard has a quick punch and a longer rip at the hit point, louder when the sheet falls', () => {
+    const audio = new AudioEngine();
+    const sample = vi.fn((_key: string, _pos: object, _send: number, _volume: number) => true);
+    Object.assign(audio, { started: true, sample });
+    const p = { x: 2, y: 1, z: 3 };
+    audio.hitSurface(p, 'cardboard');
+    audio.crumble(p, 'cardboard', false);
+    audio.crumble(p, 'cardboard', true);
+    const [hit, rip, fall] = sample.mock.calls;
+    expect(sample.mock.calls.map(([key, pos]) => [key, pos])).toEqual([['impact_cardboard', p], ['cardboard_rip', p], ['cardboard_rip', p]]);
+    expect(fall[3]).toBeGreaterThan(rip[3]);
+
+    const sr = 48000;
+    const render = (key: string) => DESIGNS.find(([k]) => k === key)![2](new Rng(42), sr);
+    expect(render(hit[0]).length / sr).toBeLessThan(0.12);
+    const tear = render(rip[0]);
+    expect(tear.subarray(0.12 * sr).some((v) => Math.abs(v) > 0.05)).toBe(true);
+    expect(tear.length / sr).toBeLessThan(0.4);
+  });
+
   it('every design renders finite, peaking at its level, starting at once, its variants different; the bank fast', () => {
     const sr = 48000;
     let ms = 0;

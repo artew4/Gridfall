@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { Destruction } from '../../world/Destruction';
+import { addPartitions, partitionApproaches } from '../../world/Partitions';
 import type { Collapse } from '../../world/Collapse';
 import { StaticBuilder, worldBox } from '../../world/Builder';
 import type { Collider, CollisionWorld } from '../../world/Collision';
@@ -7,14 +8,17 @@ import { STAIR_GAP, fitStairWidth } from '../../world/StairFit';
 import { addContainer } from '../../world/Containers';
 import { chainLinkTexture } from '../../world/Textures';
 import { plankTexture } from '../jungle/textures';
-import { crateTexture } from '../desert/textures';
+import { crateTexture, sandbagTexture } from '../desert/textures';
 import { Dresser, militaryMats } from '../../world/Dress';
 import { propKits } from '../../entities/weapons/models';
 import type { Shaft } from '../jungle/GodRays';
 import {
   ATRIUM, BAFFLES, BARRELS, BARRIERS, BASE, BLOCKERS, CONT, COURT, CRADLE, DOCK, FIRE, GATES, LAMP, LAMPS, QUAY_X, SHIP, PASSAGES, STANDS, STAND_R, UNDER_COVER, SPINE, SPINE_SEGMENTS, SPINE_STAIR, STACKS, STACK_B, WALK, WH, WHI, WH_STAIR, X_W, Z_END, lanesOf, spawnsOf, zoneAt,
 } from './OldPortLayout';
-import { boardsTexture, brickTexture, containerTexture, dockWallTexture, quayTexture, stencilSign } from './textures';
+import { stencilSign } from './textures';
+import { addQuayCover, QUAY_PARTITIONS } from './QuayLanes';
+import { markPortContainers, portBoards, portBrick, portConcrete, portMaterial, portPaving, portSteel } from '../PortMaterials';
+import { shadePortFloor } from '../PortGround';
 import type { Zone } from '../Level';
 
 /*
@@ -34,6 +38,7 @@ export interface OldPortResult {
   spawns: { alpha: THREE.Vector3[]; omega: THREE.Vector3[] };
   /** Survival spawns spread over the map (the yards excluded). */
   survival: THREE.Vector3[];
+  coverPoints: THREE.Vector3[];
   testGoals: THREE.Vector3[];
   zoneAt(x: number, y: number, z: number): Zone | null;
   /** Light shafts through the broken skylights (feet on the upper floor). */
@@ -76,43 +81,50 @@ export function buildOldPort(scene: THREE.Scene, col: CollisionWorld, sunDir: TH
     new THREE.MeshStandardMaterial({ map, color, roughness: rough, metalness: metal, envMapIntensity: env });
   // The palette (see the header of OldPortLayout and docs/LEVELS.md): warm brick and pale concrete,
   // sun-faded container paint, steel in soft greys and a pale steel blue; no saturated colour.
+  const kit = propKits();
+  const clay = portBrick(), concrete = portConcrete(), paving = portPaving(), lumber = portBoards(), enamel = portSteel(false);
+  const shipping = kit?.container ? enamel : portSteel(true);
+  const masonry = (color: number, bounce?: number) => portMaterial(clay, { color, bounce, metres: 3.36, envMapIntensity: 0.35 });
+  const wood = (color: number, bounce?: number) => portMaterial(lumber, { color, bounce, metres: 3.6, envMapIntensity: 0.3 });
+  const box = (color: number) => portMaterial(shipping, {
+    color, metres: kit?.container ? undefined : 4, metalness: 0.14, envMapIntensity: 0.45,
+  });
   const m = {
-    brick: std(brickTexture('#8b5a43'), 0xffffff, 0.92, 0, 0.35),
-    brickB: std(brickTexture('#7d5442', 0.4), 0xffffff, 0.92, 0, 0.35),
-    brickC: std(brickTexture('#96684d', 0.2), 0xffffff, 0.92, 0, 0.35),
-    stone: std(dockWallTexture(), 0xd8d2c6, 0.9, 0, 0.35),
-    quay: std(quayTexture(), 0xffffff, 0.88, 0, 0.4),
-    dockWall: std(dockWallTexture(), 0xffffff, 0.9, 0, 0.35),
-    boards: std(boardsTexture(), 0xffffff, 0.82, 0, 0.3),
+    brick: masonry(0xf6f2ec),
+    brickB: masonry(0xdcd9d6),
+    brickC: masonry(0xfffaf4),
+    stone: portMaterial(concrete, { color: 0xd7d0c3, metres: 4, envMapIntensity: 0.35 }),
+    quay: portMaterial(paving, { color: 0xffffff, metres: 8, envMapIntensity: 0.4 }),
+    dockWall: portMaterial(concrete, { color: 0xffffff, metres: 4, envMapIntensity: 0.35 }),
     plank: std(plankTexture(), 0xc8b8a0, 0.85, 0, 0.3),
     steel: std(null, 0x6d7275, 0.55, 0.55, 0.6),
     steelDark: std(null, 0x45494c, 0.6, 0.5, 0.5),
     roof: std(null, 0x55524e, 0.95, 0, 0.2),
     crane: std(null, 0x8fa3b2, 0.55, 0.35, 0.6),
     rail: std(null, 0x7a837f, 0.6, 0.4, 0.5),
-    sea: std(containerTexture('#6f8f88', 1), 0xffffff, 0.75, 0.2, 0.45),
-    rust: std(containerTexture('#a66450', 2), 0xffffff, 0.75, 0.2, 0.45),
-    mustard: std(containerTexture('#c4a35e', 3), 0xffffff, 0.75, 0.2, 0.45),
-    slate: std(containerTexture('#7a8b9c', 4), 0xffffff, 0.75, 0.2, 0.45),
-    cream: std(containerTexture('#c3bba8', 5), 0xffffff, 0.75, 0.2, 0.45),
-    umber: std(containerTexture('#8c7462', 6), 0xffffff, 0.75, 0.2, 0.45),
-    hull: std(containerTexture('#4d5d6b', 7), 0xffffff, 0.7, 0.3, 0.5),
-    antifoul: std(containerTexture('#8a4a3a', 8), 0xffffff, 0.8, 0.15, 0.4),
+    sea: box(0x86a8a0),
+    rust: box(0xbc7963),
+    mustard: box(0xd7b971),
+    slate: box(0x90a1b3),
+    cream: box(0xded7c7),
+    umber: box(0xa58d78),
+    hull: portMaterial(enamel, { color: 0x596c7a, metres: 4, metalness: 0.3, envMapIntensity: 0.5 }),
+    antifoul: portMaterial(enamel, { color: 0x9f5847, metres: 4, metalness: 0.15, envMapIntensity: 0.4 }),
     paintWhite: std(null, 0xe4ded0, 0.6, 0.1, 0.5),
     house: std(null, 0xd9d2c1, 0.7, 0.05, 0.5),
     window: std(null, 0x40505c, 0.15, 0.4, 1.2),
-    timber: std(plankTexture(), 0x9a7a58, 0.9, 0, 0.25),
+    timber: wood(0xbcaa98),
     crate: std(crateTexture('PORT 3', 'СКЛАД · CARGO', '#7a6248', '#e6dcc8'), 0xffffff, 0.85, 0, 0.35),
-    sacks: std(null, 0xbdae8e, 0.95, 0, 0.2),
+    sacks: std(kit?.bag ? null : sandbagTexture(), 0xddd4c2, 0.95, 0, 0.2),
     tyre: std(null, 0x2a2a2a, 0.9, 0, 0.2),
     fence: new THREE.MeshStandardMaterial({ map: chainLinkTexture(), color: 0xc4c8cc, roughness: 0.5, metalness: 0.6, transparent: true, alphaTest: 0.35, side: THREE.DoubleSide, envMapIntensity: 0.5 }),
     glass: new THREE.MeshStandardMaterial({ color: 0xbfd2d8, roughness: 0.1, metalness: 0.2, transparent: true, opacity: 0.35, envMapIntensity: 1.2, depthWrite: false }),
   };
   // 69.0: the military kit (Dress.ts): the cargo (crates on pallets, the stencil the port's), the
   // drums, the jersey barriers. Without the kit, boxes.
-  const kit = propKits();
   const dress = kit ? new Dresser(b, kit, militaryMats({ wood: 0xcfc0a8 })) : null;
   dress?.rule(m.crate, 'stack', { label: m.crate });
+  dress?.rule(m.sacks, 'sandbag');
   // 73.0: the handrails (their own copy of the rail paint, ruled: plates with posts and a top tube).
   const railMat = m.rail.clone();
   dress?.rule(railMat, 'rail_panel', { paint: m.rail, mesh: m.steelDark });
@@ -120,14 +132,12 @@ export function buildOldPort(scene: THREE.Scene, col: CollisionWorld, sunDir: TH
   // The warehouse's own materials carry a faint warm emissive: the bounce light of a sunlit room (the
   // sky light alone left its inside near black against the sun outside; real rooms are lit by their
   // floors and walls). Outside, in the sun, it is lost in the direct light.
-  const bounce = (mat: THREE.MeshStandardMaterial, hex: number) => {
-    const c = mat.clone();
-    c.emissive.setHex(hex);
-    c.emissiveMap = c.map;
-    return c;
+  const wh = {
+    brick: masonry(0xf6f2ec, 0x9a8070),
+    boards: wood(0xe4ded3, 0xa08870),
+    timber: wood(0xbcaa98, 0x8a7460),
+    pier: masonry(0xdcd9d6, 0x8a7060),
   };
-  const wh = { brick: bounce(m.brick, 0x9a8070), boards: bounce(m.boards, 0xa08870), timber: bounce(m.timber, 0x8a7460), pier: bounce(m.brickB, 0x8a7060) };
-  for (const x of Object.values(wh)) x.emissiveIntensity = 0.45;
   const boxes = [m.sea, m.rust, m.mustard, m.slate, m.cream, m.umber];
   // 70.0: the kit's containers in the port's paints (other boxes in them stay boxes).
   for (const c of [...boxes, m.hull, m.antifoul]) dress?.rule(c, 'container', { paint: c });
@@ -272,7 +282,9 @@ export function buildOldPort(scene: THREE.Scene, col: CollisionWorld, sunDir: TH
   pave(DX0, DZ, DX1, Z_END + 12, m.quay);
   pave(DX0, -Z_END - 12, DX1, -DZ, m.quay);
   // A faded yellow line along the quay edges and the yard lanes (paint on the paving).
-  const line = new THREE.MeshStandardMaterial({ color: 0xc9b26a, roughness: 0.8, polygonOffset: true, polygonOffsetFactor: -2 });
+  const line = portMaterial(paving, { color: 0xffffff, metres: 8, envMapIntensity: 0.4, stripe: true });
+  line.polygonOffset = true;
+  line.polygonOffsetFactor = -2;
   for (const [x0, z0, x1, z1] of [[DX0 - 1.2, -DZ, DX0 - 1.0, DZ], [DX1 + 1.0, -DZ, DX1 + 1.2, DZ], [-22.1, -COURT, -21.9, COURT], [17.9, -COURT, 18.1, COURT]] as R[]) deco(x0, 0, z0, x1, 0.005, z1, line, 4);
 
   // ---------------------------------------------------------------- boundary: brick buildings
@@ -399,15 +411,20 @@ export function buildOldPort(scene: THREE.Scene, col: CollisionWorld, sunDir: TH
     if (fx > WHI.x0 + 1.5 && fx < WHI.x1 - 1 && Math.abs(fz) < WHI.z - 1) shafts.push({ x: fx, y: UP, z: fz, r: 1.55, k: z === 12 ? 1 : 0.8 });
   }
   // Fill: the light the sunlit boards and the bay door throw round the rooms (no shadows, soft falloff):
-  // warm upstairs under the skylights, cool and dimmer in the hall. Five lights for 68 m of building.
+  // Lighter near the openings. Keep the centre under the mezzanine in shade.
   for (const z of [-20, 0, 20]) {
-    const l = new THREE.PointLight(0xffe4c4, 7, 30, 1);
+    const l = new THREE.PointLight(0xffecd4, 5.2, 22, 1);
     l.position.set(-36, UP + 3.4, z);
     scene.add(l);
   }
   for (const z of [-12, 12]) {
-    const l = new THREE.PointLight(0xdde6ee, 5, 26, 1);
-    l.position.set(-36, UP - 1.2, z);
+    const l = new THREE.PointLight(0xd0e4f0, 6, 21, 1);
+    l.position.set(-33, UP - 1.45, z);
+    scene.add(l);
+  }
+  for (const z of [-31, 31]) {
+    const l = new THREE.PointLight(0xffeed9, 9.5, 14, 1);
+    l.position.set(-36.5, 2.7, z);
     scene.add(l);
   }
   // Inside: pallets and crates on the ground floor (cover), sacks and an old press upstairs.
@@ -418,6 +435,16 @@ export function buildOldPort(scene: THREE.Scene, col: CollisionWorld, sunDir: TH
   low2(-44.8, 8, -43, 10.4, 1.0, m.crate, 'wood', UP);
   low2(-37.4, 24.6, -34.6, 25.6, 1.0, m.crate, 'wood', UP);
   solid2(-31.2, UP, 22, -29, UP + 1.8, 23.6, m.steelDark, 'metal', 1);
+
+  // Stagger the packing bays off the piers. Keep the end doors, stairs and atrium drops clear.
+  if (wreck) addPartitions(wreck, [
+    [-33.65, 24, 'x', 3],
+    [-37.95, 16, 'x', 2],
+    [-31.5, 10.75, 'z', 4],
+    [-39.5, 14.5, 'x', 3, UP],
+    [-32.5, 9.6, 'x', 2, UP],
+    ...QUAY_PARTITIONS,
+  ], 'oldport');
 
   // ---------------------------------------------------------------- the alley and the fire stairs
   stair2(FIRE.x0, FIRE.zFoot, FIRE.x1, FIRE.zTop, 'z', 1, 0, UP, m.steel, ['hi']);
@@ -468,6 +495,8 @@ export function buildOldPort(scene: THREE.Scene, col: CollisionWorld, sunDir: TH
   low2(3, 11, 6, 11.6, 0.95, m.stone);
   low2(13, 15.5, 15.2, 17.5, 1.0, m.crate, 'wood');
   low2(-15.5, 34, -12.5, 35.2, 1.0, m.crate, 'wood');
+  low2(7.6, 13.3, 9.7, 14.4, 1.0, m.crate, 'wood');
+  const quay = addQuayCover(b, col, m, line);
   // 23.0, THE SPINE: a row of 1-high containers across the middle (z ±1.22), two gates through it
   // (baffled), its top a walk joined over the gates by plank bridges and reached by a stair a side.
   for (const [x0, x1] of SPINE_SEGMENTS) {
@@ -701,6 +730,11 @@ export function buildOldPort(scene: THREE.Scene, col: CollisionWorld, sunDir: TH
   // The harbour office (a brick hut with a door you can't open: cover on the sea quay).
   solid2(38.4, 0, 28, 42.2, 3.1, 32.5, m.brickC, 'concrete', 2);
   solid2(38.2, 3.1, 27.8, 42.4, 3.35, 32.7, m.steelDark, 'metal', 1);
+  // The two quay pennants in OldPortLevel are fixed to the office roofs.
+  for (const z of [-30.25, 30.25]) {
+    b.add(new THREE.CylinderGeometry(.043, .075, 3.26, 8), m.steelDark, 40.3, 4.98, z);
+    b.add(new THREE.CylinderGeometry(.14, .21, .22, 8), m.steel, 40.3, 3.46, z);
+  }
   // The sea fence (2.4 m: a sprint-jump off the 0.9 m sacks cleared the first, 1.6 m one in the
   // stress test) and the quay's face.
   const FH = 2.4;
@@ -828,14 +862,18 @@ export function buildOldPort(scene: THREE.Scene, col: CollisionWorld, sunDir: TH
   if (dress) (globalThis as unknown as { __dress?: unknown }).__dress = dress.stats;
   b.build(scene);
   wreck?.build();
-  dress?.afterBuild(scene);
-  dress?.dispose();
   scene.traverse((o) => {
     if ((o as THREE.Mesh).isMesh && (o as THREE.Mesh).userData.staticMerged) {
       o.castShadow = true;
       o.receiveShadow = true;
     }
   });
+  // Keep the kit's simplified shadow casters for container stacks, including after the merge.
+  dress?.afterBuild(scene);
+  markPortContainers(scene, shipping.map);
+  shadePortFloor([m.quay], col.colliders);
+  shadePortFloor([wh.boards], col.colliders, UP);
+  dress?.dispose();
 
   // ---------------------------------------------------------------- navigation
   const nodes: THREE.Vector3[] = [];
@@ -904,6 +942,7 @@ export function buildOldPort(scene: THREE.Scene, col: CollisionWorld, sunDir: TH
     for (const x of [28.1, 31.9]) for (const z of [29.5, 32.2, 35]) N(x, DOCK.floor, Z(z));
   }
   for (const L of lanesOf('alpha')) for (const p of L) N(p.x, p.y, p.z);
+  for (const p of quay.turns) N(p.x, p.y, p.z);
   // The spine's top (the bridges over the gates included).
   for (let x = SPINE.x0 + 1; x <= SPINE.x1 - 1; x += 2.5) N(x, SPINE.top, 0);
   for (const [g0, g1] of GATES) N((g0 + g1) / 2, 0, 0);
@@ -931,6 +970,7 @@ export function buildOldPort(scene: THREE.Scene, col: CollisionWorld, sunDir: TH
   // (37.0: only where a body fits: the node at 31, 0 stood on the mast since 17.1.)
   for (const x of [H.x0 + 0.5, 30, H.x1 - 0.5]) for (const z of [-1.5, 0, 1.5]) if (open(x, H.roof, z)) N(x, H.roof, z);
 
+  if (wreck) partitionApproaches(wreck, col, nodes);
   const laneProblems: string[] = [];
   nodes.forEach((p, i) => {
     if (col.blocked(p, 0.35)) laneProblems.push(`node ${i} @${p.x.toFixed(1)},${p.y.toFixed(2)},${p.z.toFixed(1)} inside geometry`);
@@ -938,13 +978,13 @@ export function buildOldPort(scene: THREE.Scene, col: CollisionWorld, sunDir: TH
   for (const t of ['alpha', 'omega'] as const) for (const L of lanesOf(t)) for (const p of L) if (!open(p.x, p.y, p.z)) laneProblems.push(`${t} ${p.x},${p.y},${p.z}`);
 
   const testGoals = [
-    v(-41.5, UP, 0), v(-36, UP, 18), v(-30, UP, -26), v(-36, 0, 12), v(-36, 0, -16), v(-24.5, 0, 18),
+    v(-41.5, UP, 0), v(-36, UP, 18), v(-30, UP, -26), v(-36, 0, 13), v(-36, 0, -16), v(-23.3, 0, 18),
     v(-14, STACKS.top, 20.4), v(-2, STACKS.top, -20.4), v(5, STACKS.top, 20.4), v(7.5, 0, 0), v(-14.2, 0, 0), v(-4, SPINE.top, 0), v(-12, 0, -26),
-    v(25.8, DOCK.floor, 0), v(34.2, DOCK.floor, -20), v(30, DOCK.floor, 4), v(33.8, DOCK.floor, -11), v(26.4, DOCK.floor, 12.6), v(30, DOCK.floor, 31), v(30, S.deck, 12), v(30, H.roof, 0), v(40, 0, 0), v(40, 0, -22), v(21, 0, -40),
+    v(25.8, DOCK.floor, 0), v(34.2, DOCK.floor, -20), v(30, DOCK.floor, 4), v(33.8, DOCK.floor, -11), v(26.4, DOCK.floor, 12.6), v(30, DOCK.floor, 31), v(30, S.deck, 12), v(30, H.roof, 0), v(40, 0, 0), v(38.2, 0, -22), v(21, 0, -40),
   ];
   const survival: THREE.Vector3[] = [];
   for (const s of [1, -1]) {
-    for (const [x, y, z] of [[-36, 0, 18], [-41.5, UP, 10], [-24.5, 0, 30], [-14, 0, 28], [6, 0, 26], [12, 0, 6], [21, 0, 26], [34, DOCK.floor, 22], [40, 0, 20], [-30, 0, 44], [30, 0, 46]] as const) {
+    for (const [x, y, z] of [[-36, 0, 18], [-41.5, UP, 10], [-24.5, 0, 30], [-14, 0, 28], [6, 0, 26], [12, 0, 6], [21, 0, 26], [34, DOCK.floor, 24], [40, 0, 20], [-30, 0, 44], [30, 0, 46]] as const) {
       survival.push(v(x, y, s * z));
     }
   }
@@ -953,6 +993,7 @@ export function buildOldPort(scene: THREE.Scene, col: CollisionWorld, sunDir: TH
     nav: { nodes, links, drops, slope: 0 },
     spawns: { alpha: spawnsOf('alpha'), omega: spawnsOf('omega') },
     survival,
+    coverPoints: quay.coverPoints,
     testGoals,
     zoneAt,
     shafts,

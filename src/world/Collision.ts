@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 
-export type Surface = 'concrete' | 'metal' | 'glass' | 'wood' | 'flesh' | 'sand';
+export type Surface = 'concrete' | 'metal' | 'glass' | 'wood' | 'flesh' | 'sand' | 'cardboard';
 
 /**
  * A walkable heightfield that replaces the flat street plane (open-terrain levels such as dunes).
@@ -43,6 +43,10 @@ export interface Collider {
   onHit?: (hit: RayHit) => void;
   /** 91.0: a destructible piece's: a round (anyone's) struck it along `dir` with a gun's `dmg`. */
   wreck?: (hit: RayHit, dir: THREE.Vector3, dmg: number) => void;
+  /** Does the original material still support a bullet mark here after the collider was rebuilt? */
+  holdsMark?: (at: THREE.Vector3) => boolean;
+  /** Rebuilt wall or rubble. Check the full body clearance at these irregular openings. */
+  fragment?: boolean;
   /** Moves at runtime (e.g. the metro train): kept out of the static grid, always queried. */
   dynamic?: boolean;
   /** Broadphase dedupe stamp. */
@@ -332,7 +336,7 @@ export class CollisionWorld {
   }
 
   /** Highest walkable surface under a point that is no more than `reach` above the feet. */
-  groundHeightAt(x: number, z: number, radius: number, feetY: number, reach = 0.3): number {
+  groundHeightAt(x: number, z: number, radius: number, feetY: number, reach = 0.3, skipSurface?: Surface): number {
     let h: number;
     if (this.terrain) {
       // The highest point of the terrain under the foot circle: a continuous floor, never a ledge.
@@ -345,7 +349,7 @@ export class CollisionWorld {
     const list = this.query(x - radius, z - radius, x + radius, z + radius);
     for (let i = 0; i < list.length; i++) {
       const c = list[i];
-      if (!c.floor || (!c.solid && c.kind !== 'ramp')) continue;
+      if (!c.floor || (!c.solid && c.kind !== 'ramp') || c.surface === skipSurface) continue;
       if (x + radius < c.min.x || x - radius > c.max.x || z + radius < c.min.z || z - radius > c.max.z) continue;
       let top: number;
       if (c.kind === 'ramp') {
@@ -543,6 +547,12 @@ export class CollisionWorld {
 
   private _dir = new THREE.Vector3();
   private _hit: RayHit = { dist: 0, point: new THREE.Vector3(), normal: new THREE.Vector3(), surface: 'concrete' };
+  private _body = new THREE.Vector3();
+  /** A hit volume can protrude through thin cover. Check back to the body at the height struck. */
+  hitExposed(point: THREE.Vector3, pos: THREE.Vector3) {
+    return this.lineOfSight(point, this._body.set(pos.x, point.y, pos.z));
+  }
+
   lineOfSight(a: THREE.Vector3, b: THREE.Vector3): boolean {
     const d = this._dir.subVectors(b, a);
     const len = d.length();
@@ -589,11 +599,12 @@ class TerrainBound {
  * of the damage through, up to `metal2[0]` m `metal2[1]`; boards up to `wood[0]` m `wood[1]`. Upright
  * only (`minH` m tall): floors, decks and roofs stop rounds.
  */
-export const PIERCE = { on: true, metal: [0.12, 0.6], metal2: [0.25, 0.4], wood: [0.2, 0.65], minH: 0.6, maxThrough: 0.6, max: 2, deflect: 0.025 } as const;
+export const PIERCE = { on: true, metal: [0.12, 0.6], metal2: [0.25, 0.4], wood: [0.2, 0.65], cardboard: 0.7, minH: 0.6, maxThrough: 0.6, max: 2, deflect: 0.025 } as const;
 
 export function pierceOf(c: Collider | null | undefined): number {
   if (!PIERCE.on || !c || !c.ray || c.kind !== 'box') return 0;
   if (c.pierce !== undefined) return c.pierce;
+  if (c.surface === 'cardboard') return PIERCE.cardboard;
   const t = Math.min(c.max.x - c.min.x, c.max.z - c.min.z);
   if (c.max.y - c.min.y < PIERCE.minH) return 0;
   if (c.surface === 'metal') return t <= PIERCE.metal[0] ? PIERCE.metal[1] : t <= PIERCE.metal2[0] ? PIERCE.metal2[1] : 0;

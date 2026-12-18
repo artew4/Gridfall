@@ -472,6 +472,84 @@ function rig(at: THREE.Vector3, opts: { hostiles?: Combatant[]; friends?: Combat
 
 const see = (brain: DeathmatchBrain, h: Combatant, vis: boolean, now = 0) => brain.seen.set(h.uid, { vis, since: now, last: now, at: now, next: now + 1 });
 
+describe('port pace', () => {
+  it('evades a second shooter even if a nearby corner protects against the current target', () => {
+    const enemy = unit(v(0.65, 0, 16), 'omega');
+    const sniper = unit(v(25, 0, 0), 'omega');
+    const { ctx, brain, stats } = rig(v(2.5, 0, 0.38), { hostiles: [enemy, sniper] });
+    const previous = ARENA.underFire.on;
+    try {
+      ARENA.underFire.on = true;
+      ctx.arena!.tactical = true;
+      ctx.col.add(-1, 0, 1, 1, 2.4, 1.15);
+      ctx.coverPoints.push(v(0.65, 0, 0.38));
+      see(brain, enemy, true);
+      brain.onNearMiss(ctx, sniper);
+      brain.decide(ctx);
+      expect(brain.target).toBe(enemy);
+      expect(brain.state).toBe('break');
+      expect(stats.evades).toBe(1);
+    } finally { ARENA.underFire.on = previous; }
+  });
+
+  it.each(['burst', 'friendly', 'classic', 'toggle', 'empty'])('runs a reported shot through the ordinary gun timers (%s)', reason => {
+    const enemy = unit(v(0, 0, 8), 'omega');
+    const { ctx, d, brain, me, stats } = rig(v(0, 0, 0), { hostiles: [enemy] });
+    const A = ctx.arena!;
+    ctx.col.add(-2, 0, 3.97, 2, 2.1, 4.03, 'cardboard');
+    A.tactical = reason !== 'classic';
+    const aim: THREE.Vector3[] = [];
+    me.fireRound = (_, p) => {
+      aim.push(p.clone());
+      return reason === 'friendly' ? 'friend' : 'fired';
+    };
+    if (reason === 'empty') brain.ammo = 0;
+    const ammo = brain.ammo;
+    d.heard(enemy.pos, enemy, 0, [me]);
+    enemy.pos.x = 7;
+    brain.decide(ctx);
+    for (let i = 1; i <= 70; i++) {
+      ctx.time = i / 60;
+      A.sched.pick([], ctx.time);
+      if (reason === 'toggle' && i === 3) A.tactical = false;
+      brain.act(1 / 60, ctx, new THREE.Vector3());
+    }
+    if (reason === 'burst') expect(aim).toEqual(Array.from({ length: 3 }, () => v(0, 1.12, 8)));
+    else if (reason === 'friendly') expect(aim.length).toBeGreaterThan(0);
+    else expect(aim.length).toBe(0);
+    expect(stats.portWalls.suppressionShots).toBe(reason === 'burst' ? 3 : 0);
+    expect(stats.shots).toBe(stats.portWalls.suppressionShots);
+    if (reason === 'empty') expect(brain.reloading).toBe(true);
+    else expect(brain.ammo).toBe(ammo - stats.shots);
+  });
+
+  it('gives a fresh target a recognition delay and spaces bursts without stretching individual shots', () => {
+    const sample = (tactical: boolean) => {
+      const enemy = unit(v(0, 0, 7), 'omega', { yaw: Math.PI });
+      const { brain, ctx, me } = rig(v(0, 0, 0), { hostiles: [enemy], persona: { react: .2 } });
+      const times: number[] = [];
+      me.fireRound = () => { times.push(ctx.time); return 'fired'; };
+      ctx.arena!.tactical = tactical;
+      see(brain, enemy, true);
+      brain.decide(ctx);
+      expect(brain.target).toBe(enemy);
+      const desired = new THREE.Vector3();
+      for (let i = 1; i <= 240; i++) {
+        (ctx as { time: number }).time = i / 60;
+        brain.act(1 / 60, ctx, desired);
+      }
+      return times;
+    };
+    const classic = sample(false), tactical = sample(true);
+    expect(tactical[0] - classic[0]).toBeGreaterThan(.2);
+    expect(tactical[1] - tactical[0]).toBeCloseTo(classic[1] - classic[0], 5);
+    const n = ARMORY.ar.bot.burst;
+    expect(tactical.length).toBeGreaterThan(n);
+    const pause = (times: number[]) => times[n] - times[n - 1];
+    expect(pause(tactical) - pause(classic)).toBeGreaterThan(.25);
+  });
+});
+
 describe('12.0: a bot with a temperament', () => {
   it('reaction times differ per bot, mostly 0.1–0.25 s, never outside the clamp', () => {
     const rng = mulberry32(3);

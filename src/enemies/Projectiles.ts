@@ -70,6 +70,28 @@ export function falloffAt(f: RoundSpec['falloff'] | undefined, d: number) {
   return 1 - ((d - f.near) / (f.far - f.near)) * (1 - f.min);
 }
 
+/** First contact along a unit ray with the player's upright hit cylinder (offset to its centre). */
+function playerEntry(offset: THREE.Vector3, dir: THREE.Vector3, k: number) {
+  let enter = 0, leave = Infinity;
+  const a = dir.x * dir.x + dir.z * dir.z;
+  const c = offset.x * offset.x + offset.z * offset.z - 0.45 * 0.45;
+  if (a > 1e-10) {
+    const b = offset.x * dir.x + offset.z * dir.z;
+    const disc = b * b - a * c;
+    if (disc <= 0) return Infinity;
+    const root = Math.sqrt(disc);
+    enter = Math.max(enter, (b - root) / a);
+    leave = (b + root) / a;
+  } else if (c >= 0) return Infinity;
+  const half = 0.75 * k;
+  if (Math.abs(dir.y) > 1e-8) {
+    const mid = offset.y / dir.y, span = half / Math.abs(dir.y);
+    enter = Math.max(enter, mid - span);
+    leave = Math.min(leave, mid + span);
+  } else if (Math.abs(offset.y) >= half) return Infinity;
+  return enter < leave ? enter : Infinity;
+}
+
 export interface FireOpts {
   /** 11.0 (stats): aimed or hip, at what range. */
   tag?: { aimed: boolean; range: number };
@@ -106,7 +128,7 @@ export class Projectiles {
   private free: number[] = [];
   private tmp = new THREE.Vector3();
   private prev = new THREE.Vector3();
-  private seg = new THREE.Vector3();
+  private axis = new THREE.Vector3();
   private toChest = new THREE.Vector3();
   private closest = new THREE.Vector3();
   private dirN = new THREE.Vector3();
@@ -189,6 +211,13 @@ export class Projectiles {
     if (!opts.quiet) this.onFire(from, by);
     b.pos.copy(from);
     b.vel.copy(dir).multiplyScalar(speed);
+    // A long barrel may stick into or through cover. Start on the shooter's side in that case.
+    if (by) {
+      const origin = this.axis.set(by.pos.x, from.y, by.pos.z);
+      const barrel = this.dirN.subVectors(from, origin);
+      const length = barrel.length();
+      if (length > by.radius && this.col.raycast(origin, barrel.divideScalar(length), length, this.hitTmp)) b.pos.copy(origin);
+    }
     b.life = 3;
     b.whizzed = false;
     b.aimed = opts.tag?.aimed ?? false;
@@ -223,42 +252,44 @@ export class Projectiles {
       this.prev.copy(b.pos);
       b.pos.addScaledVector(b.vel, dt);
       const step = b.vel.length() * dt;
-      b.travel += step;
-
-      // Player hit: closest approach of this step's segment to the chest axis (scratch vectors only).
-      const seg = this.seg.subVectors(b.pos, this.prev);
-      const t = Math.max(0, Math.min(1, this.toChest.subVectors(chest, this.prev).dot(seg) / Math.max(seg.lengthSq(), 1e-6)));
-      const closest = this.closest.copy(this.prev).addScaledVector(seg, t);
-      const dxz = Math.hypot(closest.x - chest.x, closest.z - chest.z);
-      const dy = Math.abs(closest.y - chest.y);
+      // One segment, nearest contact first. A thin wall and a target can both fit inside one step.
+      const dir = this.dirN.copy(b.vel).normalize();
+      const hit = this.col.raycast(this.prev, dir, step, this.hitTmp);
+      const wall = hit?.dist ?? Infinity;
       const forPlayer = b.team !== this.playerTeam;
-      if (player.alive && forPlayer && dxz < 0.45 && dy < 0.75 * k) {
+      const offset = this.toChest.subVectors(chest, this.prev);
+      const entry = player.alive && forPlayer ? playerEntry(offset, dir, k) : Infinity;
+      const atPlayer = entry <= step && entry < wall && this.col.hitExposed(this.closest.copy(this.prev).addScaledVector(dir, entry), chest);
+      const stop = atPlayer ? entry : wall;
+      const flown = Math.min(step, stop);
+      if (this.targets && this.botStep(b, dir, flown, stop)) continue;
+      b.travel += flown;
+      if (atPlayer) {
         this.onPlayerHit(this.playerHit * b.dmg * falloffAt(b.round?.falloff, b.travel), this.prev.clone(), b.by);
         if (!Number.isNaN(b.range)) this.onTaggedHit?.(b.by, b.aimed, b.range);
-        this.fx.sparks(closest.clone(), seg.clone().normalize().negate(), 10, new THREE.Color(1, 0.6, 0.2), 4);
+        this.fx.sparks(this.closest.clone(), dir.clone().negate(), 10, new THREE.Color(1, 0.6, 0.2), 4);
         this.deactivate(b);
         continue;
       }
+      const closest = this.closest.copy(this.prev).addScaledVector(dir, Math.max(0, Math.min(flown, offset.dot(dir))));
       if (forPlayer && !b.whizzed && closest.distanceTo(chest) < 2.2) {
         b.whizzed = true;
         this.audio.roundWhiz(closest);
         this.onWhiz();
       }
-      const dir = this.dirN.copy(seg).normalize();
-      const hit = this.col.raycast(this.prev, dir, step, this.hitTmp);
-      if (this.targets && this.botStep(b, dir, step, hit ? hit.dist : step)) continue;
       // 57.0: through thin sheet metal and boards (pierceOf): a hole each side, part of its damage, a
       // little bent and slowed; at most PIERCE.max walls a round.
       if (hit && b.life > 0 && b.pierced < PIERCE.max) {
         const p = pierceOf(hit.collider);
         const out = p > 0 ? exitDist(hit.collider!, this.closest.copy(hit.point).addScaledVector(dir, 0.002), dir) : Infinity;
         if (out <= PIERCE.maxThrough) {
-          this.fx.impact(hit.point, hit.normal, hit.surface);
+          this.fx.impact(hit.point, hit.normal, hit.surface, hit.collider);
           this.audio.hitSurface(hit.point, hit.surface);
           // 91.0: it chips what it goes through (half a player round's: the bots' fights wear cover, slowly).
           hit.collider?.wreck?.(hit, dir, b.dmg * 10);
           b.pos.copy(this.closest).addScaledVector(dir, out + 0.02);
-          this.fx.impact(b.pos, this.seg.copy(dir), hit.surface);
+          b.travel += b.pos.distanceTo(hit.point);
+          this.fx.impact(b.pos, dir, hit.surface, hit.collider);
           b.dmg *= p;
           b.pierced++;
           const v = b.vel.length() * 0.9;
@@ -269,7 +300,7 @@ export class Projectiles {
       if (hit || b.life <= 0) {
         if (hit) {
           // A bullet: an ordinary impact on whatever it struck (91.0: a destructible piece chipped).
-          this.fx.impact(hit.point, hit.normal, hit.surface);
+          this.fx.impact(hit.point, hit.normal, hit.surface, hit.collider);
           this.audio.hitSurface(hit.point, hit.surface);
           hit.collider?.wreck?.(hit, dir, b.dmg * 10);
         }
@@ -299,13 +330,13 @@ export class Projectiles {
   }
 
   /**
-   * This step of a round against the bots (TDM): the nearest hostile hitbox before the wall ends it,
+   * This step of a round against the bots (TDM): the nearest hostile hitbox before the wall or player,
    * near misses on the rest. Returns true if the round struck a bot.
    */
-  private botStep(b: Bolt, dir: THREE.Vector3, step: number, wall: number) {
+  private botStep(b: Bolt, dir: THREE.Vector3, step: number, stop: number) {
     const tg = this.targets!;
     let best: Enemy | null = null;
-    let bd = wall;
+    let bd = stop;
     let mult = 1;
     let point: THREE.Vector3 | null = null;
     const mx = this.prev.x + dir.x * step * 0.5, my = this.prev.y + dir.y * step * 0.5, mz = this.prev.z + dir.z * step * 0.5;
@@ -326,7 +357,7 @@ export class Projectiles {
         continue;
       }
       const h = e.raycast(this.prev, dir);
-      if (h && h.dist <= bd) {
+      if (h && h.dist <= step && h.dist < bd && this.col.hitExposed(h.point, e.pos)) {
         bd = h.dist;
         best = e;
         mult = h.mult;
@@ -342,7 +373,7 @@ export class Projectiles {
     if (!best || !point) return false;
     const r = b.round;
     const head = mult > 1.5 && r?.headMul ? r.headMul : 1;
-    tg.hit(best, tg.damage * mult * head * b.dmg * falloffAt(r?.falloff, b.travel), dir.clone(), point, b.by, r?.knock);
+    tg.hit(best, tg.damage * mult * head * b.dmg * falloffAt(r?.falloff, b.travel + bd), dir.clone(), point, b.by, r?.knock);
     if (!Number.isNaN(b.range)) this.onTaggedHit?.(b.by, b.aimed, b.range);
     this.deactivate(b);
     return true;

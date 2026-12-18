@@ -3,6 +3,9 @@ import type { Game } from '../../core/Game';
 import type { Weapon } from '../../player/Weapon';
 import type { FrameInfo, IntroLike, LevelData, LevelInfo, LevelLook, LevelRuntime } from '../Level';
 import { buildDocks, type DocksResult } from './Docks';
+import { PortGunLight, portSky, warehouseSpots } from '../PortLighting';
+import { buildGodRays, type GodRays } from '../jungle/GodRays';
+import { addPortDetails } from '../PortDetails';
 import { BARGES, BASE, DEPOT, DOCKS_AI, QG, DOCKS_TEAM_SIZE, QUAY_X, SPAWN_PADS, SPAWN_ZONES, WEST_X, inBase, lanesOf } from './DocksLayout';
 import { DesertIntro } from '../desert/DesertIntro';
 import { Rain, Steam } from '../../world/Rain';
@@ -37,7 +40,7 @@ export const DOCKS_INFO: LevelInfo = {
   },
 };
 
-const FOG = 0x0b0d17;
+const FOG = 0x202c38;
 /** 32.0: the docks' rain (Rain's defaults are Tokyo's). */
 export const DOCKS_RAIN = { drops: 6000, width: 0.6, length: 0.9, alpha: 0.5, glow: 1.1, nearFade: [2, 5.5] as [number, number], splash: 0.6 };
 
@@ -49,15 +52,12 @@ export const DOCKS_RAIN = { drops: 6000, width: 0.6, length: 0.9, alpha: 0.5, gl
 export class DocksLevel implements LevelRuntime {
   readonly info = DOCKS_INFO;
   data: LevelData;
-  // 32.0: muted (was bloom 0.7 over 1.0, warm 1.14 / 0.96 / 0.8, saturation 1.15): a softer bloom from
-  // brighter sources only, the warm split nearly neutral, deeper blues in the shadows, saturation below 1.
-  // Exposure 1.12 → 1.24: the rain's own glow is mostly gone, and 8.1's lesson was "too dark to play".
   readonly look: LevelLook = {
-    exposure: 1.24,
-    bloom: { strength: 0.5, radius: 0.85, threshold: 1.15 },
-    shadows: false,
-    shadowTint: [0.004, 0.01, 0.03],
-    grade: { split: 1, teal: [0.0, 0.012, 0.03], warm: [1.05, 0.98, 0.93], sat: 0.9 },
+    exposure: 1.32,
+    bloom: { strength: 0.39, radius: 0.68, threshold: 1.28 },
+    shadows: true,
+    shadowTint: [0.006, 0.01, 0.015],
+    grade: { port: true, split: 1, teal: [0.001, 0.004, 0.006], warm: [1.01, 1, 0.98], sat: 0.82, desat: 0.18, shadow: [.92, .99, 1.02] },
     legacy: { exposure: 1.0, bloom: { strength: 0.85, radius: 0.65, threshold: 0.92 }, shadows: false, shadowTint: [0.012, 0.01, 0.03] },
   };
   flash = 0;
@@ -67,6 +67,9 @@ export class DocksLevel implements LevelRuntime {
   private streaks: THREE.Mesh[] = [];
   private rain!: Rain;
   private indoors = 0;
+  private spots: THREE.SpotLight[];
+  private shafts: GodRays;
+  private gunLight: PortGunLight;
   /** Bodies that went into the water (the fence should make this 0; DEV counter). */
   drowned = 0;
 
@@ -76,14 +79,15 @@ export class DocksLevel implements LevelRuntime {
     game.fog.color.set(FOG);
     // ~90% at 95 m: the quay's long sightlines read, the far end fades into the rain.
     game.fog.density = 0.016;
-    // 32.0: the sky's light a greyer, deeper blue (was 0x46559a / 0x24182c, moon 0x5868a8).
-    s.add(new THREE.HemisphereLight(0x3f4a6c, 0x1e1a26, 1.0));
-    const moon = new THREE.DirectionalLight(0x56628c, 0.3);
+    s.add(portSky(FOG));
+    s.add(new THREE.HemisphereLight(0x697f99, 0x392f2a, 1.08));
+    const moon = new THREE.DirectionalLight(0x91a9c5, 0.43);
     moon.position.set(40, 60, -30);
     s.add(moon);
 
     // 94.0: with the game's breakers (the cladding, the racks, the crates and barriers).
     this.docks = buildDocks(s, game.col, game.glows, game.time, game.fog, { wreck: game.destruction, towers: game.collapse, props: game.props });
+    addPortDetails(s, 'docks');
     if (this.docks.laneProblems.length) console.warn('[docks] lane waypoints on blocked floor', this.docks.laneProblems);
 
     // Environment map of the lit docks, once: wet concrete and steel reflect the floods and the neon.
@@ -94,6 +98,12 @@ export class DocksLevel implements LevelRuntime {
     s.environmentIntensity = 0.85;
     game.weaponScene.environment = this.env.texture;
     pmrem.dispose();
+
+    this.spots = warehouseSpots(s);
+    this.gunLight = new PortGunLight(game, undefined, this.spots);
+    this.shafts = buildGodRays(s, new THREE.Vector3(0, 1000, 0),
+      this.spots.map(({ position }) => ({ x: 0, y: 0, z: position.z, r: 2.45, k: 1 })),
+      new THREE.Color(.021, .017, .013), 6.2);
 
     // 86.0: and every neon sign and tube, the nearest eight lit.
     this.catchers = new ReflectionCatchers(game.glows.list, this.docks.catcherPicks, { intensity: 12, distance: 16, height: 4 }, this.docks.signPool);
@@ -163,7 +173,9 @@ export class DocksLevel implements LevelRuntime {
     new Steam(game.scene, game.glows, game.time, this.docks.steamEmitters, smokeTexture(), game.fog);
     // The rain and the floods: enemies see as far as you do (the fog's 90% distance, ~95 m).
     game.ctx.sightRange = fogRange(game.fog.density);
-    game.weapon.setLights({ sky: 0x56628c, ground: 0x241e2a, hemi: 0.9, key: 0xe8cfb0, keyI: 1.6, rim: 0x8a78d0, rimI: 0.8 });
+    game.weapon.setLights({ sky: 0x94a9bd, ground: 0x504236, hemi: .8, key: 0xffe6c6, keyI: 1.6, rim: 0x96bacd, rimI: .58 });
+    game.renderer.renderer.shadowMap.autoUpdate = false;
+    game.renderer.renderer.shadowMap.needsUpdate = true;
   }
 
   startAudio() {
@@ -184,6 +196,10 @@ export class DocksLevel implements LevelRuntime {
     updateStreaks(this.streaks, f.camPos);
     this.rain.update(f.elapsed, f.camPos);
     this.indoors = damp(this.indoors, this.inside(f.camPos) ? 1 : 0, 6, f.rawDt);
+    this.shafts.update(f.elapsed);
+    this.gunLight.update(f.camPos, f.rawDt);
+    game.renderer.grade.uniforms.uRainOnLens.value = game.renderer.pipeline === 'v4' ? 1 - this.indoors : 0;
+    game.renderer.adaptExposure(1 + this.indoors * .08, f.rawDt);
     game.audio.setUnderground(this.indoors * 0.5);
     this.drown();
   }
@@ -210,9 +226,7 @@ export class DocksLevel implements LevelRuntime {
   }
 
   lightWeapon(weapon: Weapon) {
-    weapon.setKey(1.5 - this.indoors * 0.3);
-    weapon.fillLight.color.setRGB(0.75, 0.7, 0.95);
-    weapon.fillLight.intensity = 0.5;
+    this.gunLight.apply(weapon);
   }
 
   titleCamera(cam: THREE.PerspectiveCamera, t: number) {
@@ -243,12 +257,16 @@ export class DocksLevel implements LevelRuntime {
   setVisual(v4: boolean) {
     WET4.value = v4 ? 1 : 0;
     this.catchers.setEnabled(v4);
+    this.shafts.visible = v4;
+    for (const spot of this.spots) spot.visible = v4;
   }
 
   dispose() {
     const game = this.game;
     WET4.value = 1;
     this.catchers.dispose();
+    for (const spot of this.spots) spot.shadow.dispose();
+    game.renderer.renderer.shadowMap.autoUpdate = true;
     this.docks.spill.dispose();
     this.env.dispose();
     this.rain?.dispose();

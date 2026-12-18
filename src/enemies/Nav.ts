@@ -45,6 +45,8 @@ export const KNEE = 0.4;
 /** 7.0: a wall an arena bot vaults is at most this tall (floor to top), and its rays fly over it here. */
 export const VAULT_MAX = 1.35;
 const OVER = 1.5;
+const RADIUS = 0.48;
+const tileAt = (x: number, z: number) => Math.floor(x) * 4096 + Math.floor(z);
 
 /**
  * Hand-placed waypoint graph over both walkable levels. Nodes on the same level are linked
@@ -66,6 +68,7 @@ export class Nav {
   private a = new THREE.Vector3();
   private b = new THREE.Vector3();
   private d = new THREE.Vector3();
+  private edited = new Set<number>();
 
   /**
    * 19.0: nodes on hand links that climb (stairs, ramps, ladders of nodes). A walker never skips one:
@@ -133,6 +136,33 @@ export class Nav {
     }
   }
 
+  /** Fragments and heaps replace their boxes. Mark only metre tiles touching these new colliders. */
+  private markEdit(p: THREE.Vector3, r: number) {
+    for (const c of this.col.near(p.x - r, p.z - r, p.x + r, p.z + r)) {
+      if (!c.fragment || !c.solid) continue;
+      for (let x = Math.floor(c.min.x - RADIUS); x <= c.max.x + RADIUS; x++)
+        for (let z = Math.floor(c.min.z - RADIUS); z <= c.max.z + RADIUS; z++)
+          this.edited.add(tileAt(x, z));
+    }
+  }
+
+  /** The usual rays pass under a broken lintel or through a shoulder-width slot. Route entries
+   * and direct shortcuts need the same clearance as a new link. */
+  private fits(a: THREE.Vector3, b: THREE.Vector3, vault = false) {
+    if (!this.edited.size) return true;
+    const dx = b.x - a.x, dz = b.z - a.z;
+    const n = Math.max(1, Math.ceil(Math.sqrt(dx * dx + dz * dz) / 0.3));
+    for (let i = 0; i <= n; i++) {
+      const t = i / n, x = a.x + dx * t, z = a.z + dz * t;
+      if (!this.edited.has(tileAt(x, z))) continue;
+      const feet = a.y + (b.y - a.y) * t - BODY;
+      // The vault rays have already checked the obstacle. A body still needs room above its top.
+      const floor = this.col.groundHeightAt(x, z, RADIUS, feet, vault ? VAULT_MAX : 0.3);
+      if (this.col.resolveCircle(this.d.set(x, Math.max(feet, floor), z), RADIUS, 1.8)) return false;
+    }
+    return true;
+  }
+
   /** Walkable corridor between two body-height points: three parallel rays plus one at knee height. */
   clear(a: THREE.Vector3, b: THREE.Vector3) {
     const side = new THREE.Vector3(b.z - a.z, 0, a.x - b.x).normalize().multiplyScalar(0.35);
@@ -141,7 +171,8 @@ export class Nav {
       this.col.lineOfSight(a, b) &&
       this.col.lineOfSight(this.a.copy(a).add(side), this.b.copy(b).add(side)) &&
       this.col.lineOfSight(this.a.copy(a).sub(side), this.b.copy(b).sub(side)) &&
-      this.col.lineOfSight(this.a.set(a.x, a.y - drop, a.z), this.b.set(b.x, b.y - drop, b.z))
+      this.col.lineOfSight(this.a.set(a.x, a.y - drop, a.z), this.b.set(b.x, b.y - drop, b.z)) &&
+      this.fits(a, b)
     );
   }
 
@@ -157,7 +188,7 @@ export class Nav {
       this.col.lineOfSight(this.a.set(a.x, a.y + up, a.z), this.b.set(b.x, b.y + up, b.z)) &&
       this.col.lineOfSight(this.a.set(a.x + side.x, a.y + up, a.z + side.z), this.b.set(b.x + side.x, b.y + up, b.z + side.z)) &&
       this.col.lineOfSight(this.a.set(a.x - side.x, a.y + up, a.z - side.z), this.b.set(b.x - side.x, b.y + up, b.z - side.z));
-    return ok && this.onlyVaults(a, b, KNEE - BODY) && this.onlyVaults(a, b, 0);
+    return ok && this.onlyVaults(a, b, KNEE - BODY) && this.onlyVaults(a, b, 0) && this.fits(a, b, true);
   }
 
   /** Every hit along a→b (lowered by `dy`) is a vaultable wall low enough to vault. */
@@ -505,10 +536,11 @@ export class Nav {
    * dropped. Returns the links made (walked, vaulted).
    */
   relinkNear(p: THREE.Vector3, r = 14): { walk: number; vault: number } {
-    const near: number[] = [];
+    this.markEdit(p, r);
+    const near = new Set<number>();
     for (let i = 0; i < this.nodes.length; i++) {
       const n = this.nodes[i];
-      if (Math.hypot(n.x - p.x, n.z - p.z) <= r && Math.abs(n.y - BODY - p.y) < 6) near.push(i);
+      if (Math.hypot(n.x - p.x, n.z - p.z) <= r && Math.abs(n.y - BODY - p.y) < 6) near.add(i);
     }
     let walk = 0, vault = 0;
     const ve = this.vaultEdges;
@@ -520,7 +552,7 @@ export class Nav {
         const dx = ni.x - nj.x, dz = ni.z - nj.z, dy = ni.y - nj.y;
         if (dx * dx + dy * dy + dz * dz >= 196) continue;
         // (Each pair once: from its lower index when both are near.)
-        if (near.includes(j) && j < i) continue;
+        if (j < i && near.has(j)) continue;
         const rise = 0.5 + (this.faces && this.onTerrain(ni) && this.onTerrain(nj) ? this.slope * Math.hypot(dx, dz) : 0);
         if (Math.abs(dy) > rise) continue;
         const linked = this.edges[i].includes(j);
@@ -554,22 +586,30 @@ export class Nav {
    * stairs' climbing links are the layout's: never cut. Returns the links cut.
    */
   recheckNear(p: THREE.Vector3, r: number): { closed: number } {
+    this.markEdit(p, r);
     let closed = 0;
     const ve = this.vaultEdges;
     for (let i = 0; i < this.nodes.length; i++) {
       const ni = this.nodes[i];
       if (Math.hypot(ni.x - p.x, ni.z - p.z) > 14 + r || Math.abs(ni.y - BODY - p.y) > 4) continue;
-      for (const j of this.edges[i].slice()) {
+      // The vault graph also contains the walks. A low heap can grow and cut a vault-only link later.
+      for (const j of (ve ?? this.edges)[i].slice()) {
         if (j < i || (this.climb.has(i) && this.climb.has(j))) continue;
         const nj = this.nodes[j];
         // Its way's nearest approach to the heap (flat).
         const dx = nj.x - ni.x, dz = nj.z - ni.z, l2 = dx * dx + dz * dz;
         const t = l2 > 1e-6 ? Math.max(0, Math.min(1, ((p.x - ni.x) * dx + (p.z - ni.z) * dz) / l2)) : 0;
         if (Math.hypot(ni.x + dx * t - p.x, ni.z + dz * t - p.z) > r) continue;
-        if (this.clear(ni, nj)) continue;
-        this.edges[i] = this.edges[i].filter((v) => v !== j);
-        this.edges[j] = this.edges[j].filter((v) => v !== i);
-        if (ve && !(this.clearVault(ni, nj) && this.clearVault(nj, ni))) {
+        const walk = this.edges[i].includes(j);
+        if (walk && this.clear(ni, nj)) continue;
+        if (!walk && this.windowLinks.some(([a, b]) => (a === i && b === j) || (a === j && b === i))) continue;
+        const vault = ve && this.clearVault(ni, nj) && this.clearVault(nj, ni);
+        if (!walk && vault) continue;
+        if (walk) {
+          this.edges[i] = this.edges[i].filter((v) => v !== j);
+          this.edges[j] = this.edges[j].filter((v) => v !== i);
+        }
+        if (ve && !vault) {
           ve[i] = ve[i].filter((v) => v !== j);
           ve[j] = ve[j].filter((v) => v !== i);
         }
@@ -590,8 +630,9 @@ export class Nav {
 
   /** 92.0: the links back to a snapshot (the walls whole again), the route memos dropped. */
   restore(s: { edges: number[][]; vault: number[][] | null }) {
+    this.edited.clear();
     this.edges = s.edges.map((e) => e.slice());
-    if (s.vault) this.vaultEdges = s.vault.map((e) => e.slice());
+    this.vaultEdges = s.vault?.map((e) => e.slice()) ?? null;
     this.fields.clear();
     this.vaultFields.clear();
   }

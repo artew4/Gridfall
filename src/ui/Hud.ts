@@ -1,4 +1,6 @@
 import type { LevelInfo } from '../levels/Level';
+import { Vector3, type PerspectiveCamera } from 'three';
+import { distortMarker } from '../player/BodyCam';
 import { MENU_MODE, MODE_ORDER, canDeploy, mapsFor, type MenuState } from './MenuFlow';
 import { NAME_MAX } from '../gameplay/PlayerName';
 import { ARMORY, ARMORY_ORDER, type WeaponId } from '../entities/weapons/armory';
@@ -403,7 +405,13 @@ export class Hud {
   }
 
   /** 11.0: the crosshair fades as the sights come up (0 hip … 1 aimed). */
-  setAim(ads: number) {
+  private readonly impact = new Vector3();
+
+  setAim(ads: number, x = 0, y = 0, camera?: PerspectiveCamera) {
+    if (camera && (x || y) && this.hitT > 0) {
+      const m = distortMarker(this.impact.set(x, y, 0), camera);
+      this.hit.style.translate = `${m.x * 50}vw ${m.y * -50}vh`;
+    } else if (this.hit.style.translate) this.hit.style.translate = '';
     // A variable on the lines, not the element's opacity: the holstered dimming (CSS) multiplies with it.
     const o = ads.toFixed(2);
     if (this.cross.style.getPropertyValue('--aim') !== o) this.cross.style.setProperty('--aim', o);
