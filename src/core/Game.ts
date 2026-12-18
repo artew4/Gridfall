@@ -1,4 +1,5 @@
 import { viewBasis } from '../player/Recoil';
+import { portPace } from '../combat/PortPace';
 import * as THREE from 'three';
 // 25.0: patches three's fog chunks (ground fog) before any material compiles.
 import '../world/HeightFog';
@@ -221,7 +222,7 @@ export class Game {
   props!: Props;
   private worldChanged = false;
   /** 92.0: where walls broke since the bots' maps were last brought up to date, and when to do it. */
-  private edits: THREE.Vector3[] = [];
+  private edits: { at: THREE.Vector3; rubble: boolean }[] = [];
   private editT = 0;
   editStats = { sites: 0, walk: 0, vault: 0, cover: 0, closed: 0, added: 0 };
   /** 92.0: the bots' maps before the first wall broke (put back with the walls). */
@@ -287,6 +288,12 @@ export class Game {
     this.tdm.playerArm = () => this.loadout.entry.bot;
     this.endScreen = new EndScreen(document.body);
     this.settings = loadSettings();
+    // A link to the camera demo starts with the lens on. Plain URLs keep the
+    // saved preference and opening a link alone never writes to localStorage.
+    const query = new URLSearchParams(location.search);
+    if (query.get('bodycam') === '1' && ['docks', 'oldport'].includes(query.get('setting') ?? '')) {
+      this.settings.bodyCam = true;
+    }
     this.menu = new PauseMenu(document.body, this.settings);
     this.applySettings();
     this.renderer.grade.uniforms.uFade.value = 1;
@@ -364,6 +371,7 @@ export class Game {
     r.renderer.setPixelRatio(r.allowedPixelRatio);
     r.resize();
     r.setBloomLevels(p.bloomLevels);
+    r.contactShading = this.settings.quality !== 'power';
     // A new light budget: new slots (the shaders recompile once, here rather than mid-fight).
     if (this.lightPool && this.lightPool.budget !== p.lights) {
       this.lightPool.dispose();
@@ -389,6 +397,16 @@ export class Game {
   /** What lives across levels: the viewmodel and the survival callbacks. */
   private buildEngine() {
     this.weapon = new Weapon(this.weaponScene, this.weaponCamera, this.audio);
+    const hull = new THREE.Vector3(), right = new THREE.Vector3(), up = new THREE.Vector3();
+    this.weapon.onPumpEject = () => {
+      const pool = this.fx.hulls;
+      if (!pool) return;
+      this.weapon.effectPoint(this.camera, 'shell', hull);
+      right.set(1, 0, 0).applyQuaternion(this.camera.quaternion);
+      up.set(0, 1, 0).applyQuaternion(this.camera.quaternion);
+      const floor = this.col.groundHeightAt(hull.x, hull.z, .1, this.player.pos.y + .3);
+      pool.spawn(hull.x, hull.y, hull.z, right.x, right.y, right.z, up.x, up.y, up.z, floor, true);
+    };
     // 66.0: the guns' Blender models (until they're in, the guns are their boxes).
     void loadGunModels();
     this.waves.onWaveStart = (n) => {
@@ -437,9 +455,10 @@ export class Game {
     this.occupied.clear();
     const s = this.scene;
 
-    this.fx = new Effects(s, this.fog);
+    this.fx = new Effects(s, this.fog, id === 'docks' || id === 'oldport');
     // 8.1: brass lands on the real floor (terrain, catwalks, roofs), looked up twice per casing.
     this.fx.casings.floorAt = (x, z, y) => this.col.groundHeightAt(x, z, 0.02, y, 0.3);
+    if (this.fx.hulls) this.fx.hulls.floorAt = this.fx.casings.floorAt;
     this.fx.onShellBounce = (p, k) => this.audio.shellBounce(p, k);
     // 91.0: the destructible walls (the level adds its pieces as it builds) and their chunks.
     this.debris = new Debris(s, this.col);
@@ -479,6 +498,7 @@ export class Game {
     s.add(this.muzzleLight);
 
     this.player = new Player(this.col, this.audio);
+    this.player.bodyCam.port = id === 'docks' || id === 'oldport';
     this.player.reset(d.start.x, d.start.z, d.start.yaw, d.start.y ?? 0);
     this.playerUnit = new PlayerUnit(this.player, { name: this.playerName });
     this.playerUnit.onHurt = (dmg, from, by) => this.damagePlayer(dmg, from, by);
@@ -1203,7 +1223,7 @@ export class Game {
   }
 
   // ------------------------------------------------------------------ shooting
-  private shoot() {
+  private shoot(spread = this.spreadNow()) {
     const cam = this.camera;
     const origin = cam.getWorldPosition(new THREE.Vector3());
     // 39.0: along the view as it is now (the look, the recoil on it, the shake: what the camera is set
@@ -1211,26 +1231,29 @@ export class Game {
     const dir = new THREE.Vector3(), right = new THREE.Vector3(), up = new THREE.Vector3();
     viewBasis(this.player.viewPitch(this.elapsed), this.player.viewYaw(this.elapsed), dir, right, up);
     const w = this.weapon.spec;
-    const spread = this.spreadNow();
     const a = Math.random() * Math.PI * 2;
     const r = Math.sqrt(Math.random()) * spread;
     dir.addScaledVector(right, Math.cos(a) * r).addScaledVector(up, Math.sin(a) * r).normalize();
     this.stats.shots++;
     this.rules.onGunshot?.(origin);
 
-    // 11.0: with the sights up the gun is centred, and the muzzle and port with it.
-    const muzzle = cam.localToWorld(this.weapon.camPoint(w.muzzle, this.player.ads, new THREE.Vector3()));
+    // The ray has left. Apply this shot's lens punch before matching effects
+    // to the viewmodel. Its angular recoil feeds in on the following frames.
+    this.kick(w);
+    this.player.applyFov(cam, w.ads.zoom);
+    const muzzle = this.weapon.effectPoint(cam, 'muzzle', new THREE.Vector3());
     const tracer = new THREE.Color(...w.tracer);
     this.fx.muzzleSmoke(muzzle, dir);
     if (w.pellets) this.fx.muzzleSmoke(muzzle, dir);
     // 90.1: the launcher: a rocket from the tube's mouth (from the eye if a wall is closer), its kick.
     if (w.launcher) {
-      const from = this.col.lineOfSight(origin, muzzle) ? muzzle : origin;
+      // The physical launch offset stays independent of visual sway and lens correction.
+      const tube = cam.localToWorld(this.weapon.camPoint(w.muzzle, this.player.ads, new THREE.Vector3()));
+      const from = this.col.lineOfSight(origin, tube) ? tube : origin;
       this.rockets.fire(from, dir, this.playerUnit);
       this.muzzleLight.color.set(w.flash.light);
       this.muzzleLight.position.copy(muzzle);
       this.muzzleT = 0.12;
-      this.kick(w);
       if (this.launcher) {
         this.launcher.loaded = false;
         if (this.launcher.carried <= 0) this.dropT = 0.8;
@@ -1238,8 +1261,8 @@ export class Game {
       return;
     }
     // 8.1: brass only from kinetic guns, onto the floor under the port (a catwalk, a roof, the street).
-    if (this.weapon.ballistic === 'kinetic') {
-      const port = cam.localToWorld(this.weapon.camPoint(w.shell, this.player.ads, new THREE.Vector3()));
+    if (this.weapon.ballistic === 'kinetic' && !(w.cycle && this.weapon.theme === 'port' && this.fx.hulls)) {
+      const port = this.weapon.effectPoint(cam, 'shell', new THREE.Vector3());
       this.fx.ejectShell(port, right, up, this.col.groundHeightAt(port.x, port.z, 0.1, this.player.pos.y + 0.3), true);
     }
     this.muzzleLight.color.set(w.flash.light);
@@ -1279,7 +1302,7 @@ export class Game {
           // His rounds pass through his own team's bots (friendly fire is off).
           if (e.team === this.playerUnit.team) continue;
           const h = e.raycast(from, pd);
-          if (h && h.dist < maxDist) {
+          if (h && h.dist < maxDist && this.col.hitExposed(h.point, e.pos)) {
             maxDist = h.dist;
             target = e;
             eh = h;
@@ -1298,11 +1321,11 @@ export class Game {
         const out = exitDist(wh.collider!, _shotIn.copy(wh.point).addScaledVector(pd, 0.002), pd);
         if (out > PIERCE.maxThrough) break;
         // In and out: a hole each side, the round on a little bent. 91.0: what it goes through chipped.
-        wh.collider!.wreck?.(wh, pd, w.damage);
-        this.fx.impact(wh.point, wh.normal, wh.surface);
+        wh.collider!.wreck?.(wh, pd, w.damage * through);
+        this.fx.impact(wh.point, wh.normal, wh.surface, wh.collider);
         if (surfaceSounds++ < 2) this.audio.hitSurface(wh.point, wh.surface);
         _shotIn.addScaledVector(pd, out + 0.01);
-        this.fx.impact(_shotIn, _shotN.copy(pd), wh.surface);
+        this.fx.impact(_shotIn, _shotN.copy(pd), wh.surface, wh.collider);
         gone += wh.dist + out + 0.01;
         from.copy(_shotIn);
         through *= p;
@@ -1329,10 +1352,10 @@ export class Game {
       } else if (ch && ch.dist <= maxDist) {
         ch.hit(pd);
       } else if (wh) {
-        this.fx.impact(wh.point, wh.normal, wh.surface);
+        this.fx.impact(wh.point, wh.normal, wh.surface, wh.collider);
         if (surfaceSounds++ < 2) this.audio.hitSurface(wh.point, wh.surface);
         // 91.0: a destructible piece chipped (every pellet).
-        wh.collider?.wreck?.(wh, pd, w.damage);
+        wh.collider?.wreck?.(wh, pd, w.damage * through);
         // Cabinets, lamps and other shootable props: once per trigger pull, however many pellets.
         if (wh.collider?.onHit && !props.has(wh.collider)) {
           props.add(wh.collider);
@@ -1356,8 +1379,6 @@ export class Game {
       this.audio.hitmarker(anyKill);
       if (anyKill) this.player.trauma = Math.min(1, this.player.trauma + 0.12);
     }
-
-    this.kick(w);
   }
 
   /**
@@ -1454,13 +1475,20 @@ export class Game {
         r: dust[0], g: dust[1], b: dust[2], a: 0.5, size: rand(0.7, 1.1), grow: 1.4, life: rand(1.4, 2.4), drag: 2,
       });
     this.audio.crumble(p, spec.sound, true);
-    this.edits.push(p.clone());
-    this.editT = 0.5;
+    this.queueEdit(p);
     for (const e of this.ctx.enemies) if (e.alive && isArenaBot(e) && e.pos.distanceTo(p) < 3) e.brain.onCoverLost(e.teamCtx ?? this.ctx);
   }
 
+  /** One local update per site. Keep a deadline even while more sheets are being shot. */
+  private queueEdit(at: THREE.Vector3, rubble = false) {
+    if (!this.edits.length) this.editT = 0.35;
+    const site = this.edits.find((s) => s.at.distanceToSquared(at) < 4 * 4);
+    if (site) site.rubble ||= rubble;
+    else this.edits.push({ at: at.clone(), rubble });
+  }
+
   /**
-   * 92.0: what a broken wall changes for the bots, a moment after it settles (holes come in bursts):
+   * 92.0: what a broken wall changes for the bots, in batches (holes come in bursts):
    * the nav links near each hole made again (Nav.relinkNear), the cover spots it took away dropped.
    * The bots right by a breaking wall leave it at once (wallBroke).
    */
@@ -1468,22 +1496,20 @@ export class Game {
     if (!this.edits.length) return;
     this.editT -= dt;
     if (this.editT > 0) return;
-    // One site per 6 m (a rocket's hole is a few dozen cells).
-    const sites: THREE.Vector3[] = [];
-    for (const p of this.edits) if (!sites.some((s) => s.distanceTo(p) < 6)) sites.push(p);
-    this.edits.length = 0;
     this.unbroken ??= { nav: this.nav.snapshot(), cover: this.ctx.coverPoints.slice() };
-    for (const s of sites) {
+    for (const { at: s, rubble } of this.edits) {
       const r = this.nav.relinkNear(s);
       this.editStats.walk += r.walk;
       this.editStats.vault += r.vault;
-      // 93.0: a heap may close a way (or leave only a vault over it).
-      const x = this.nav.recheckNear(s, 2.5);
-      this.editStats.closed += x.closed;
-      this.editStats.cover += dropCover(this.col, this.ctx.coverPoints, s, 4);
-      this.editStats.added += addRubbleCover(this.col, this.ctx.coverPoints, this.rubble.tall(s, 4));
+      this.editStats.cover += dropCover(this.col, this.ctx.coverPoints, s, 6);
+      // Only a new solid heap can close a route. Paper leaves no such obstacles.
+      if (rubble) {
+        this.editStats.closed += this.nav.recheckNear(s, 5).closed;
+        this.editStats.added += addRubbleCover(this.col, this.ctx.coverPoints, this.rubble.tall(s, 5));
+      }
     }
-    this.editStats.sites += sites.length;
+    this.editStats.sites += this.edits.length;
+    this.edits.length = 0;
   }
 
   /**
@@ -1499,23 +1525,24 @@ export class Game {
       this.rubble.pour(q, vol, colour);
     }
     // 94.0: sheet steel comes off as flat torn panels.
-    const sheet = kind === 'sheet' ? _v3b.set(size * rand(0.6, 1), 0.03, size * rand(0.5, 0.9)) : undefined;
-    if (falling) this.debris.throw(p, _v3.set(rand(-0.6, 0.6), rand(-0.5, 0.5), rand(-0.6, 0.6)), size * 0.95, colour, sheet);
+    const paper = kind === 'cardboard';
+    const sheet = paper ? _v3b.set(size * rand(0.3, 0.95), 0.009, size * rand(0.18, 0.6))
+      : kind === 'sheet' ? _v3b.set(size * rand(0.6, 1), 0.03, size * rand(0.5, 0.9)) : undefined;
+    if (falling) this.debris.throw(p, _v3.set(rand(-0.6, 0.6), rand(-0.5, 0.5), rand(-0.6, 0.6)), size * 0.95, colour, sheet, paper);
     else
       for (let i = 0; i < 2; i++)
-        this.debris.throw(p, _v3.set(rand(-4, 4), rand(1, 4.5), rand(-4, 4)), size * rand(0.3, 0.5), colour, sheet);
-    const dust = kind === 'wood' ? [0.42, 0.36, 0.28] : kind === 'brick' ? [0.5, 0.38, 0.32] : kind === 'sheet' ? [0.36, 0.36, 0.37] : [0.6, 0.58, 0.54];
+        this.debris.throw(p, _v3.set(rand(-4, 4), rand(1, 4.5), rand(-4, 4)), size * rand(0.3, 0.5), colour, sheet, paper);
+    const dust = paper ? [0.65, 0.48, 0.3] : kind === 'wood' ? [0.42, 0.36, 0.28] : kind === 'brick' ? [0.5, 0.38, 0.32] : kind === 'sheet' ? [0.36, 0.36, 0.37] : [0.6, 0.58, 0.54];
     this.fx.smoke.spawn({
       x: p.x, y: p.y, z: p.z, vx: rand(-0.8, 0.8), vy: rand(0.1, 0.8), vz: rand(-0.8, 0.8),
-      r: dust[0], g: dust[1], b: dust[2], a: 0.5, size: size * 0.9, grow: 1.3, life: rand(1.2, 2.2), drag: 2,
+      r: dust[0], g: dust[1], b: dust[2], a: paper ? 0.22 : 0.5, size: size * 0.9, grow: 1.3, life: paper ? rand(0.35, 0.65) : rand(1.2, 2.2), drag: 2,
     });
     if (this.crumbleT <= 0) {
       this.crumbleT = 0.07;
       this.audio.crumble(p, KINDS[kind].sound, falling);
     }
     // 92.0: the bots' maps once it settles; a bot holding right by it moves now.
-    this.edits.push(p.clone());
-    this.editT = 0.5;
+    this.queueEdit(p);
     for (const e of this.ctx.enemies) if (e.alive && isArenaBot(e) && e.pos.distanceTo(p) < 3) e.brain.onCoverLost(e.teamCtx ?? this.ctx);
   }
 
@@ -1592,6 +1619,11 @@ export class Game {
     this.time.value = this.elapsed;
     this.ctx.time = this.elapsed;
     const input = this.input;
+    let shotSpread: number | undefined;
+    if (!paused && this.state !== 'play') {
+      this.renderer.setBodyCam(0);
+      this.player.bodyCam.reset();
+    }
 
     // ---- State logic
     if (this.state === 'title') {
@@ -1612,18 +1644,29 @@ export class Game {
       this.rules.updateEnding?.(dt, rawDt);
     } else if (this.state === 'play' || this.state === 'dead') {
       const controls = this.state === 'play' && input.locked;
+      this.player.bodyCam.enabled = this.settings.bodyCam && this.state === 'play';
+      this.player.tactical = portPace(this.setting, this.mode, this.settings.portPace);
       this.player.aimWant = input.aimDown && this.weapon.canAim;
       this.player.update(dt, input, controls, this.elapsed);
       if (this.state === 'play' && this.player.alive) this.safety.update(dt, this.player);
+      // Gun and grenade origins must see this step's movement, mouse turn and ADS.
+      this.player.applyCamera(this.camera, this.elapsed, rawDt, this.weapon.spec.ads.zoom);
+      const mount = this.player.bodyCam;
+      this.renderer.setBodyCam(mount.lensWeight, mount.sweepX, mount.sweepY);
       if (controls && this.player.alive) {
         if (input.pressed.has(KEYS.holster)) this.weapon.toggleHolster();
         if (input.pressed.has(KEYS.reload)) this.weapon.startReload();
         if (input.pressed.has(KEYS.grenade)) this.throwGrenade();
         if (input.pressed.has(KEYS.launcher) && this.mode !== 'story') this.swapLauncher();
         // 36.0: the trigger is held through TDM's pre-match countdown.
-        if (input.mouseDown && !this.player.held && !this.player.mantling && this.weapon.tryFire()) this.shoot();
+        if (input.mouseDown && !this.player.held && !this.player.mantling && this.weapon.tryFire()) {
+          // Sample bloom before it decays, as before. On firing frames the
+          // viewmodel must already be posed when the tracer reads its muzzle.
+          shotSpread = this.spreadNow();
+          this.updateWeapon(dt);
+          this.shoot(shotSpread);
+        }
       }
-      this.player.applyCamera(this.camera, this.elapsed, rawDt, this.weapon.spec.ads.zoom);
       // What the squad can observe about him (each use is gated by its own visibility rule).
       const sp = this.waves.squad.player;
       sp.reloading = this.weapon.reloading;
@@ -1677,8 +1720,8 @@ export class Game {
       this.hud.root.classList.toggle('holstered', this.weapon.holstered);
       // The crosshair opens with the real cone (500 px per radian of spread: the 3.x scale for movement), and fades out as the
       // sights come up: with the sights up they are the reference.
-      this.hud.setSpread(4 + (this.spreadNow() - this.weapon.spec.spread) * 500);
-      this.hud.setAim(this.player.ads);
+      this.hud.setSpread(4 + ((shotSpread ?? this.spreadNow()) - this.weapon.spec.spread) * 500);
+      this.hud.setAim(Math.max(this.player.ads, mount.portBlend), mount.aimX, mount.aimY, this.camera);
     }
 
     if (this.ready) this.updateLoadout();
@@ -1690,17 +1733,16 @@ export class Game {
       return;
     }
     // The level is not drawn behind the menu's stage: it doesn't run either.
-    if (!paused && !this.stage) this.updateWorld(dt, rawDt);
+    if (!paused && !this.stage) {
+      this.updateWorld(dt, rawDt);
+      if (shotSpread === undefined) this.updateWeapon(dt);
+    }
     this.updateMusic(dt);
     this.hud.update(rawDt);
     this.barkView.update(dt, this.camera, (this.state === 'play' || (this.state === 'dead' && this.respawning)) && this.mode !== 'story');
     this.audio.updateListener(this.camera);
     if (!paused) this.audio.update(dt, this.camera.position);
 
-    // Weapon camera mirrors the main camera's lens (without sprint FOV, to avoid gun distortion).
-    // 11.0: with the sights up the viewmodel lens narrows a little too (the sight reads larger).
-    this.weaponCamera.fov = 58 * lerp(1, 0.88, this.player.ads);
-    this.weaponCamera.updateProjectionMatrix();
     if (!this.stage) this.lightPool?.update(this.camera, rawDt);
     this.renderer.render(this.elapsed);
     this.adaptQuality(rawDt);
@@ -1923,7 +1965,14 @@ export class Game {
     } else p.lowT = p.highT = 0;
   }
 
-  /** The level's world, then what every level has: effects, the viewmodel, muzzle flash, damage grade. */
+  /** Exactly once per simulated frame, after tryFire so the cooldown and reload clock keep their cadence. */
+  private updateWeapon(dt: number) {
+    const md = this.state === 'play' ? this.input.mouseDX : 0;
+    const my = this.state === 'play' ? this.input.mouseDY : 0;
+    this.weapon.update(dt, this.player, md, my, this.elapsed);
+  }
+
+  /** The level's world, then what every level has: effects, muzzle flash, damage grade. */
   private updateWorld(dt: number, rawDt: number) {
     const camPos = this.camera.position;
     const playing = this.state === 'play' || this.state === 'dead';
@@ -1935,10 +1984,7 @@ export class Game {
     this.destruction.update(dt);
     this.collapse.update(dt);
     // 93.0: the heaps poured this frame made solid; the bots' maps brought up to date round them.
-    for (const p of this.rubble.flush()) {
-      this.edits.push(p);
-      this.editT = Math.max(this.editT, 0.3);
-    }
+    for (const p of this.rubble.flush()) this.queueEdit(p, true);
     this.crumbleT -= dt;
     // 91.0: a wall changed: the static shadows drawn again (at most five times a second).
     this.shadowT -= dt;
@@ -1976,9 +2022,6 @@ export class Game {
     }
 
     this.level.lightWeapon(this.weapon, camPos);
-    const md = this.state === 'play' ? this.input.mouseDX : 0;
-    const my = this.state === 'play' ? this.input.mouseDY : 0;
-    this.weapon.update(dt, this.player, md, my, this.elapsed);
 
     // Muzzle light pulse.
     this.muzzleT -= dt;

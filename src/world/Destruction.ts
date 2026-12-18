@@ -1,6 +1,7 @@
 import * as THREE from 'three';
-import type { Collider, CollisionWorld, RayHit, Surface } from './Collision';
+import { pierceOf, type Collider, type CollisionWorld, type RayHit, type Surface } from './Collision';
 import { StaticBuilder } from './Builder';
+import { CUT_SEGMENTS, partitionShadows, wrapCardboard } from './Partitions';
 
 /*
   91.0, destructible walls (docs/DESTRUCTION_PLAN.md, step 2). A wall piece (a box, its thin side its
@@ -17,13 +18,13 @@ import { StaticBuilder } from './Builder';
     colliders  the piece's one box replaced by the fewest boxes over its cells still standing (greedy
                rectangles): rounds, bodies and sight pass through the holes
 
-  Drawn: the whole pieces merged per material (a piece hidden by collapsing its 24 vertices), a broken
+  Drawn: the whole pieces merged per material (a piece hidden by collapsing its 36 vertices), a broken
   piece as its own mesh of cells (a cell hidden the same way). Textures are laid in world space (a wall
   reads the same whole and broken). The chunks are `Debris` (simple physics, then rubble that sinks).
 */
 
 /** 94.0: `sheet`, corrugated steel cladding (the docks' warehouse): rounds hole it slowly, a blast tears it wide. */
-export type WallKind = 'brick' | 'concrete' | 'wood' | 'sheet';
+export type WallKind = 'brick' | 'concrete' | 'wood' | 'sheet' | 'cardboard';
 
 export interface KindSpec {
   /** A cell's health. */
@@ -32,7 +33,7 @@ export interface KindSpec {
   round: number;
   /** The chunks' colour (linear-ish sRGB hex) and the sound of its breaking. */
   colour: number;
-  sound: 'masonry' | 'wood' | 'metal';
+  sound: 'masonry' | 'wood' | 'metal' | 'cardboard';
   /** 94.0: a blast's bite × this; the share of a cell's volume left as rubble. */
   blast: number;
   bulk: number;
@@ -49,6 +50,8 @@ export const KINDS: Record<WallKind, KindSpec> = {
   concrete: { hp: 150, round: 0.3, colour: 0xb8b1a3, sound: 'masonry', blast: 1, bulk: 1 },
   wood: { hp: 30, round: 0.9, colour: 0x8a6a48, sound: 'wood', blast: 2.5, bulk: 0.6 },
   sheet: { hp: 80, round: 0.3, colour: 0x7b838b, sound: 'metal', blast: 1.8, bulk: 0.15 },
+  // Paper makes falling strips but no piles of solid rubble. Two rifle hits on one cell open it.
+  cardboard: { hp: 24, round: 1, colour: 0xc49962, sound: 'cardboard', blast: 3, bulk: 0 },
 };
 
 /** A blast's bite out of a wall: every cell within `breach` m broken, `power` falling (squared) to nothing at `crack`. */
@@ -132,8 +135,9 @@ const AX = ['x', 'y', 'z'] as const;
 type Ax = (typeof AX)[number];
 
 /** A box's 24 vertices (non-indexed: 36) with its UVs laid in world space (`tile` m a texture repeat). */
-function cellBox(x0: number, y0: number, z0: number, x1: number, y1: number, z1: number, tile: number) {
-  const g = new THREE.BoxGeometry(x1 - x0, y1 - y0, z1 - z0).toNonIndexed();
+function cellBox(x0: number, y0: number, z0: number, x1: number, y1: number, z1: number, tile: number, cut?: Ax) {
+  const segments = cut ? CUT_SEGMENTS : 1;
+  const g = new THREE.BoxGeometry(x1 - x0, y1 - y0, z1 - z0, cut === 'x' ? segments : 1, segments, cut === 'z' ? segments : 1).toNonIndexed();
   g.translate((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2);
   const p = g.attributes.position, n = g.attributes.normal, uv = g.attributes.uv;
   for (let i = 0; i < p.count; i++) {
@@ -147,6 +151,8 @@ function cellBox(x0: number, y0: number, z0: number, x1: number, y1: number, z1:
 }
 /** Vertices a box takes (non-indexed). */
 const BOX_V = 36;
+// Two faces divided into N² quads, four edges of N quads, six vertices per quad.
+const TORN_V = (2 * CUT_SEGMENTS ** 2 + 4 * CUT_SEGMENTS) * 6;
 
 interface Piece {
   min: THREE.Vector3;
@@ -166,6 +172,10 @@ interface Piece {
   /** Hangs from its top row too (a wall up to the eaves). */
   hangs: boolean;
   vault: boolean;
+  /** Fragments keep the original sheet's penetration even when shorter than a railing. */
+  pierce: number;
+  cellVerts: number;
+  updateFoot?: () => void;
   /** Its colliders now (one box whole). */
   cols: Collider[];
   /** Whole: where its vertices sit in its material's merged mesh. */
@@ -227,12 +237,13 @@ export class Destruction {
     if (opts.vault !== undefined) c.vault = opts.vault;
     const piece: Piece = {
       min, max, mat, kind, surface, tile: opts.tile ?? 2, t, ua, va, nu, nv, cu: size[ua] / nu, cv: size[va] / nv,
-      hangs: !!opts.hangs, vault: !!c.vault, cols: [c], whole: null as never, hp: null, alive: null, cells: null, rest: null, crumbled: null, slump: null,
+      cellVerts: kind === 'cardboard' ? TORN_V : BOX_V,
+      hangs: !!opts.hangs, vault: !!c.vault, pierce: pierceOf(c), cols: [c], whole: null as never, hp: null, alive: null, cells: null, rest: null, crumbled: null, slump: null,
     };
     this.tag(c, piece);
     this.pieces.push(piece);
     this.pending.push({ min, max, mat, piece });
-    StaticBuilder.registry?.push({ box: new THREE.Box3(min.clone(), max.clone()), mat, verts: 24 });
+    StaticBuilder.registry?.push({ box: new THREE.Box3(min.clone(), max.clone()), mat, verts: BOX_V });
     return c;
   }
 
@@ -245,6 +256,7 @@ export class Destruction {
       const mesh = new THREE.Mesh(new THREE.BufferGeometry(), mat);
       list.forEach((e, k) => {
         const g = cellBox(e.min.x, e.min.y, e.min.z, e.max.x, e.max.y, e.max.z, e.piece.tile);
+        if (e.piece.kind === 'cardboard') wrapCardboard(g, e.min, e.piece.ua === 'x' ? 'x' : 'z');
         pos.set(g.attributes.position.array as Float32Array, k * BOX_V * 3);
         nor.set(g.attributes.normal.array as Float32Array, k * BOX_V * 3);
         uv.set(g.attributes.uv.array as Float32Array, k * BOX_V * 2);
@@ -257,11 +269,13 @@ export class Destruction {
       geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
       geo.computeBoundingSphere();
       mesh.castShadow = mesh.receiveShadow = true;
+      mesh.userData.staticMerged = true;
       mesh.matrixAutoUpdate = false;
       this.scene.add(mesh);
       this.wholeRest.set(mesh, pos.slice());
     }
     this.pending.length = 0;
+    partitionShadows(this.scene, this);
   }
 
   /** Every piece whole again (a new match on the same map): its box drawn, its one collider back. */
@@ -271,6 +285,7 @@ export class Destruction {
     for (const piece of this.pieces) {
       if (!piece.hp) continue;
       piece.hp = piece.alive = piece.crumbled = null;
+      piece.updateFoot?.();
       piece.slump = null;
       if (!piece.cells) continue;
       any = true;
@@ -296,6 +311,8 @@ export class Destruction {
   }
 
   private tag(c: Collider, piece: Piece) {
+    c.pierce = piece.pierce;
+    c.holdsMark = (p) => !piece.alive || !!piece.alive[this.cellAt(piece, p)];
     c.wreck = (hit, _dir, dmg) => this.roundHit(piece, hit.point, dmg);
   }
 
@@ -365,7 +382,8 @@ export class Destruction {
     if (piece.cells) return;
     this.stats.opened++;
     const n = piece.nu * piece.nv;
-    const pos = new Float32Array(n * BOX_V * 3), nor = new Float32Array(n * BOX_V * 3), uv = new Float32Array(n * BOX_V * 2);
+    const stride = piece.cellVerts;
+    const pos = new Float32Array(n * stride * 3), nor = new Float32Array(n * stride * 3), uv = new Float32Array(n * stride * 2);
     const lo = new THREE.Vector3(), hi = new THREE.Vector3();
     for (let i = 0; i < n; i++) {
       const u = i % piece.nu, v = (i - u) / piece.nu;
@@ -375,13 +393,14 @@ export class Destruction {
       hi[piece.ua] = lo[piece.ua] + piece.cu;
       lo[piece.va] = piece.min[piece.va] + v * piece.cv;
       hi[piece.va] = lo[piece.va] + piece.cv;
-      const g = cellBox(lo.x, lo.y, lo.z, hi.x, hi.y, hi.z, piece.tile);
-      pos.set(g.attributes.position.array as Float32Array, i * BOX_V * 3);
-      nor.set(g.attributes.normal.array as Float32Array, i * BOX_V * 3);
-      uv.set(g.attributes.uv.array as Float32Array, i * BOX_V * 2);
+      const g = cellBox(lo.x, lo.y, lo.z, hi.x, hi.y, hi.z, piece.tile, piece.kind === 'cardboard' ? piece.ua : undefined);
+      if (piece.kind === 'cardboard') wrapCardboard(g, piece.min, piece.ua === 'x' ? 'x' : 'z');
+      pos.set(g.attributes.position.array as Float32Array, i * stride * 3);
+      nor.set(g.attributes.normal.array as Float32Array, i * stride * 3);
+      uv.set(g.attributes.uv.array as Float32Array, i * stride * 2);
       g.dispose();
     }
-    piece.rest = pos.slice();
+    if (piece.kind !== 'cardboard') piece.rest = pos.slice();
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(pos, 3).setUsage(THREE.DynamicDrawUsage));
     geo.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
@@ -413,6 +432,8 @@ export class Destruction {
     for (const [i, dm] of hits) {
       if (!alive[i]) continue;
       hp[i] -= dm;
+      // Paper punctures but stays flush until torn out. A jagged impact mark shows the first hit.
+      if (piece.kind === 'cardboard' && hp[i] > 0) continue;
       if (hp[i] < full * 0.5) this.draw(piece);
       if (hp[i] <= 0) {
         this.remove(piece, i, false);
@@ -425,6 +446,19 @@ export class Destruction {
       }
     }
     if (broke) {
+      // A horizontal cut across three quarters of one free-standing sheet tears the last tabs.
+      // Only that sheet falls. An adjacent sheet has its own support.
+      if (piece.kind === 'cardboard') {
+        for (let row = 0; row < alive.length; row += piece.nu) {
+          let left = 0;
+          for (let j = row; j < row + piece.nu; j++) left += alive[j];
+          if (left === 0 || left * 4 > piece.nu) continue;
+          for (let j = row; j < row + piece.nu; j++) if (alive[j]) {
+            this.remove(piece, j, false);
+            touch(j);
+          }
+        }
+      }
       // What the hole cut loose falls.
       for (const i of unsupported(alive, piece.nu, piece.nv, piece.hangs)) {
         this.remove(piece, i, true);
@@ -447,7 +481,7 @@ export class Destruction {
     }
     if (hi >= lo) {
       const pos = piece.cells!.geometry.attributes.position as THREE.BufferAttribute;
-      pos.addUpdateRange(lo * BOX_V * 3, (hi - lo + 1) * BOX_V * 3);
+      pos.addUpdateRange(lo * piece.cellVerts * 3, (hi - lo + 1) * piece.cellVerts * 3);
       pos.needsUpdate = true;
     }
   }
@@ -457,7 +491,7 @@ export class Destruction {
     piece.alive![i] = 0;
     this.stats.cells++;
     const a = piece.cells!.geometry.attributes.position.array as Float32Array;
-    a.fill(0, i * BOX_V * 3, (i + 1) * BOX_V * 3);
+    a.fill(0, i * piece.cellVerts * 3, (i + 1) * piece.cellVerts * 3);
     // Its rubble: a falling cell lands nearly whole (bulked up), a blasted one mostly flies off as dust.
     const vol = piece.cu * piece.cv * (piece.max[piece.t] - piece.min[piece.t]) * (falling ? 0.85 : 0.3) * KINDS[piece.kind].bulk;
     this.hooks.broke(this.centre(piece, i, _p).clone(), piece.kind, Math.min(piece.cu, piece.cv), falling, piece.t, vol);
@@ -486,14 +520,13 @@ export class Destruction {
         }
       if (hi >= lo) {
         const pos = piece.cells!.geometry.attributes.position as THREE.BufferAttribute;
-        pos.addUpdateRange(lo * BOX_V * 3, (hi - lo + 1) * BOX_V * 3);
+        pos.addUpdateRange(lo * piece.cellVerts * 3, (hi - lo + 1) * piece.cellVerts * 3);
         pos.needsUpdate = true;
-      }
-      if (r1 >= piece.nv) {
-        this.slumping.splice(k, 1);
+        // A vanished row must no longer stop a shot during the collapse.
         this.recollide(piece);
         this.hooks.changed();
       }
+      if (r1 >= piece.nv) this.slumping.splice(k, 1);
     }
   }
 
@@ -520,6 +553,7 @@ export class Destruction {
 
   /** The piece's colliders: the old ones out, a box per greedy rectangle of what stands. */
   private recollide(piece: Piece) {
+    piece.updateFoot?.();
     for (const c of piece.cols) this.col.remove(c);
     piece.cols = [];
     for (const [u0, v0, u1, v1] of greedyRects(piece.alive!, piece.nu, piece.nv)) {
@@ -531,9 +565,11 @@ export class Destruction {
       const c = this.col.add(lo.x, lo.y, lo.z, hi.x, hi.y, hi.z, piece.surface);
       // 92.0: what's left of a wall below the waist can be vaulted (its foot after a hole).
       c.vault = hi.y - piece.min.y <= 1.05;
+      c.fragment = true;
       this.tag(c, piece);
       piece.cols.push(c);
     }
+    if (piece.cells) piece.cells.visible = piece.cols.length > 0;
   }
 
   /** DEV: how much of the map is broken. */

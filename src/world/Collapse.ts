@@ -206,9 +206,9 @@ export class Collapse {
   /** Every tower standing again (a new match). */
   reset() {
     for (const tw of this.towers) {
+      tw.hp = tw.kind === 'rack' ? RACK.hp : TOWER.hp;
       if (tw.state === 'up') continue;
       tw.state = 'up';
-      tw.hp = tw.kind === 'rack' ? RACK.hp : TOWER.hp;
       tw.group.visible = true;
       tw.group.quaternion.identity();
       tw.group.position.set((tw.min.x + tw.max.x) / 2, tw.min.y, (tw.min.z + tw.max.z) / 2);

@@ -2,7 +2,7 @@
 
 # GRIDFALL
 
-**A multi-biome 3D shooter that runs in your browser: a stealth escape through rain-soaked Tokyo, survival against a squad that hunts you, and 5v5 team deathmatch against bots that play like people.**
+**A browser FPS with a stealth escape through Tokyo, squad survival and two team modes against bots, from 7v7 to 12v12.**
 
 ### ▶ [Play now in your browser: artew4.github.io/Gridfall](https://artew4.github.io/Gridfall/)
 
@@ -17,7 +17,22 @@
 
 ---
 
-Gridfall started as one rainy street in Shinjuku and grew into a full game engine for the browser: four worlds, three modes, two separate AI brains and a render pipeline tuned for each world. Everything you see and hear is generated in code when the game starts: geometry, textures, signage, sound effects and music. The game ships no models, image files or audio files.
+Gridfall started as one rainy street in Shinjuku. It now has nine maps, four menu modes and separate AI for survival and team play. Code builds the environments and effects alongside Blender models, map images and music tracks.
+
+## Try the two ports locally
+
+1. Run `npm run dev` and open `/?setting=docks` or `/?setting=oldport` on the printed server address. Choose Team Deathmatch and the Jackal AR (3).
+2. Look for the tan shipping dividers with a red stripe. Neon Docks has 64 sheets in 22 runs, including the yellow container lane and barges. Old Port has 72 in 24 runs, including the loading yard and quays. Hit the same spot twice with the Jackal to open a sight line. Cut across three of the four sections at the foot of one sheet to open a way through. Bullets can already pass through intact cardboard with 70% damage.
+3. Under **SETTINGS → GRAPHICS** or **Esc**, switch on **BODY CAM · BETA**. It starts off. The choice carries across maps and sessions. Turn the mouse and watch the gun lead the chest. Hold the right mouse button to shoulder the gun. Follow the sight as it moves across the frame.
+4. **PORT PACE** starts on **TACTICAL** in Team Deathmatch and Breakthrough on these two maps. On Old Port watch for bots ducking behind dock supports and container corners, especially when reloading. Firing from behind paper can draw a short burst at the reported position. **CLASSIC** restores the original movement and bot decisions while keeping the new map layout. This setting is independent of the camera.
+   - On both maps, look for a pair at a divider. One bot shoots out the bottom of the sheet. The other can fire a short burst down the exposed flank as the first shots hit, then another as the lead bot reaches the gap. A visible enemy takes priority. A teammate in the line of fire can interrupt a burst.
+   - The guard holds position until the lead bot clears the gap, then follows through the same opening. Where there's room they split to either side.
+5. Press **R** with a few rounds left, then try running the magazine dry. The hands work the action on an empty reload. The Boar feeds shells individually and ejects the spent hull on the pump stroke.
+6. Restart the match to put all the sheets back. The layout also resets for bots.
+
+For a direct camera preview, use `/?setting=docks&mode=tdm&bodycam=1` or `/?setting=oldport&mode=tdm&bodycam=1`. The ports feature separate lighting for rainy night and morning, weathered materials, articulated gloves, five detailed weapons and two variants of operator gear. Hold **Tab** during team deathmatch to see the full board and compass. The **LOW** setting skips the extra screen-space shading pass.
+
+The [project review in Russian](docs/PROJECT_REVIEW_RU.md) covers the playtest, implementation, limits and next steps.
 
 No install and no plugin. Open the link, click, play. Desktop browser with a mouse and keyboard; headphones recommended.
 
@@ -33,15 +48,18 @@ No install and no plugin. Open the link, click, play. Desktop browser with a mou
 | **Neon Docks** | A rainy harbour at night, 9v9 since 32.0: a container maze (close range), a roofed warehouse with catwalks (mid range; dry inside) and an open quay under a crane (long range), an old depot and barges on the edges. Reworked in 15.0 (the spawn exits turn out to the flanks, gantries over the containers and along the quay to a crane nest) and 32.0 (a muted palette of deep blues and soft violet, lighter rain, the warehouse roofed again). 49.0: no line runs a lane end to end: the maze laid brick-bond (the gantry over it gone), container walls zig-zag the quay, cargo weaves the barges; inside the warehouse a container at each door, pallet racks and the foreman's office; stair towers at the quay corners lead in at catwalk height and on up to the gantry, whose middle is the crane cab; the crane stair breaks at a perch over the quay. Since 54.0 rounds pass through the racks' gaps between the goods. | Team Deathmatch |
 | **Old Port** | A brick-and-concrete harbour on a clear morning, the opposite of the neon maps: soft sun and shade, faded containers, a haze over the sea. 7v7 on four levels: an 1890s brick warehouse with a pillared hall and an upper floor lit through its broken skylights; a container yard split by a maze of containers you go through or over, with high stacks joined by a steel walk; a dry dock 4.5 m deep under shipwright scaffolds, its coaster raised on steel stands so the whole dock floor under her hull is a low, lamp-lit room of crates, stands and a scaffold tower (UNDER THE HULL), with each team's second deployment zone at its own end of the dock. No line runs from one side's spawn to the other's. | Team Deathmatch, Arcade Survival |
 | **Maglev Terminal** | A white, glass-roofed transit hall at mid-morning, played 7v7, clean and corporate after the rust and neon. A three-car maglev hovers in the middle; its aisle zig-zags through bulkheads, a close-quarters lane. On the platforms either side, holographic billboards, transit-map kiosks and art monoliths break every line from one end to the other into mid-range fights; the sunken track beds are crossed by maintenance gantries; a mezzanine and two skybridges at 5 m. The operators wear light corporate gear here: find them by their silhouette and team accents. | Team Deathmatch (7v7) |
+| **Favelas** | A sunny hillside with alleys, staircases, streets and a second route over the rooftops. | Team Deathmatch (10v10) |
+
+The seven Team Deathmatch maps also support Breakthrough.
 
 ## The modes
 
 The main menu (redesigned in 45.0) is big type and one word a button: **PLAY**, **SETTINGS**, **CONTROLS**, your name top right, the gun in hand over its 3D model with 1–4 to switch. PLAY opens the maps screen (52.0): the picked map's picture over the whole screen, a dark panel on the left with the modes as tabs, a grid of the maps and a big PLAY, the map's name huge on the right. Picking a map costs nothing; PLAY loads it behind the loading screen. Click your name to change it (it starts as *Artem*): it shows on your HUD, under your arrow on the minimap, in the kill feed and on the scoreboard. In a match, the HUD keeps the score top centre (ALPHA kills against OMEGA kills), the kill feed top right, and a live board of your team top left (kills, deaths, score, your row in gold). After a match, the result screen lists the next maps for the same mode, so you can go straight into another map (or a rematch) without the main menu.
 
 - **Story Escape** (Tokyo): you are Arashi Kaito, framed for a bombing, and every patrol in the district has your description. Four acts across the streets, the rooftops and the Sakura Line metro, ending on the last express out. Stealth comes first: keep your weapon holstered and stay out of view cones. If you're seen, break line of sight and lose the search.
-- **Arcade Survival** (Tokyo, Desert, Jungle): wave after wave of enemies who fight as a squad.
-- **Team Deathmatch** (7v7 on Neon Block, Deep Jungle, Old Port, Maglev; 9v9 on Neon Docks; 10v10 on Favelas; 12v12 on the Desert): you and your allied bots against the other team. Since 51.0 each of the map's three fronts (a flank, the centre, a flank) has a point to take by standing on it (a beacon over it in its holder's colour, on the compass and the minimap): you start from your home zone only, holding a flank opens your spawn zone on it, holding more points than the other team drains its tickets, two of the three (a double breakthrough) three times as fast, and the team that loses two goes to its last line (instant respawn from every zone). The bots fight you as hard as they fight each other (50.0): a rifle round of theirs costs you as much as yours costs them, they return fire past their gun's usual range when you shoot them or stand over them, and the better you play the harder the other team plays you (and the reverse). Each match deals you a team at random (ALPHA or OMEGA), so you play both ends of every map: the HUD is your side's, your team on the left in its own colour. Each team has 50 tickets, and a ticket is a respawn: when they run out, every death is final, the team still standing wins, and a team that's behind gets 60 s of sudden death to score a kill or lose. Out of the match yourself, you watch your teammates through their eyes. You don't command your squad: the bots read what you're doing and play around you. Every match deals the bots different callsigns (Jax, Nova, Kuro, Viper…) and each bot a gun from the armory at every spawn. They wear matte tactical gear with small glowing accents in their team colour (a visor strip, shoulder patches, a spine light): cyan for ALPHA, orange for OMEGA. Each team deploys from two or three marked zones in its own half (A, B, C: a glowing pad with its letter floating over it, dressed for the map: neon haze, vines, blowing dust, warning stripes or glass). Every respawn goes to the zone used least lately among those with no enemy near it or in sight of it, then to the safest spot inside it; a match opens with the team split into pairs across its zones. The opening flight lands in your own eyes at the spot you were dealt, then a 3, 2, 1 countdown holds everyone where they stand (nobody moves or fires; switch guns with 1–4) until START!.
-  - **Three fronts (44.0):** every map is fought on three lanes (two flanks and the centre), and each lane has a front line where the two teams meet. Win the fights in a lane and its line moves towards their spawn; lose them and it comes back towards yours. The score at the top shows the three lines (your colour from the left, theirs from the right; the lane you're in is outlined, a lane your team is losing pulses red), and the minimap marks each line across its lane. Bots go where they're needed: a respawn reinforces the lane your team is outnumbered in or being pushed back in, often from a rally point just behind that lane's front, and a lane that's winning easily sends a squad to one that's falling back. Push a line all the way to their spawn and hold it, and you've broken through: the other team loses a ticket every few seconds until they push you out. When you respawn, you're sent to the lane where the fight is. Bots search the map between fights, and turn on whoever shoots them from the side or behind, fires close by, or creeps up within a few metres; on Neon Docks they also spread out over it: a crowd fighting from one spot sends one round the side, a second hunter on one enemy comes at it from another angle, and a patrol prefers the lanes its team is short of.
+- **Arcade Survival** pits you against waves of enemies in Tokyo Night, Desert Outpost, Firebase Viper and Old Port.
+- **Team Deathmatch** is a race to the kill target, scaled to team size. You fight alongside bots against the other team.
+- **Breakthrough** uses the same arenas. Fight over three objectives to drain enemy tickets and open forward spawn zones.
 
 ## Gunplay
 
@@ -160,7 +178,7 @@ Survival and deathmatch need opposite AI, so Gridfall runs two separate brains.
 - **Drop-in soundtrack:** put `jungle_theme.mp3` (or `menu_theme`, `tokyo_theme`, `desert_theme`, `docks_theme`; .mp3/.ogg/.m4a/.wav) in `public/audio/music/`, and it streams instead of the synth. No code change ([details](public/audio/music/README.md)).
 
 ### Built to be checked
-- **699 unit tests** (Vitest) for the pure parts: perception maths, tactics, the arena director (spotting, flank claims), the bots' range heuristics, retreats and flanks, timetables, terrain, the storm cycle, collision, pools, stair fitting, and frame-rate independence of the ADS, crouch and slide.
+- **738 unit tests** (Vitest) for the pure parts: perception maths, tactics, the arena director (spotting, flank claims), the bots' range heuristics, retreats and flanks, timetables, terrain, the storm cycle, collision, pools, stair fitting, and frame-rate independence of the ADS, crouch and slide.
 - **In-browser validation tools** drive the real game:
   - a 0.5 m-grid world scan for escapes, traps and invisible walls;
   - 64,000-run stress tests of the real character controller;
@@ -200,9 +218,11 @@ Runtime dependencies: `three`, plus two self-hosted typefaces (`@fontsource/rajd
 | Space | Jump; vault low railings mid-jump. Holding W into a ledge just out of reach: pull yourself up |
 | Tab (hold) | Objective overview |
 | 1 / 2 / 3 / 4 | Pick your gun: as a match starts, in the spawn area after any spawn (until you leave it or fire), or while waiting to respawn (TDM) |
-| Esc | Pause: resume, restart, volume, graphics, quit to menu |
+| G | Throw a frag grenade outside Story Escape |
+| Q | Switch to a collected rocket launcher or back to your gun |
+| Esc | Pause, adjust audio and graphics, toggle the body camera, restart or return to the menu |
 
-`?setting=tokyo|desert|jungle|docks` in the URL opens a world directly.
+`?setting=tokyo|desert|jungle|neonblock|crashsite|docks|oldport|maglev|favelas` selects the starting map.
 
 ## Run it locally
 
@@ -210,6 +230,9 @@ Runtime dependencies: `three`, plus two self-hosted typefaces (`@fontsource/rajd
 npm ci
 npm run dev       # http://localhost:5173
 npm test          # unit tests
+node scripts/partitioncheck.mjs  # with the dev server running, Chrome and Node 22+
+GPU=1 node scripts/portpairs.mjs  # both ports, with and without a visible flank target
+PAIRS=1 GPU=1 node scripts/portpace.mjs # 20 Tactical trials of 90 seconds, five per map and team mode
 npm run build     # type-check, then a production build into dist/ (based at /Gridfall/)
 npm run preview   # serve that build at http://localhost:4173/Gridfall/
 ```
@@ -234,7 +257,7 @@ The repository's Pages source must be set to **GitHub Actions**.
 
 ## Known limitations
 
-- The built-in music is synthesised in the browser and won't sound like a studio production. Drop in your own tracks.
+- Music uses both synthesised themes and recorded tracks. See [the music folder](public/audio/music/README.md) to add your own.
 - Desktop only: mouse and keyboard, pointer lock.
 - Story Escape is Tokyo only. The jungle's survival plays on its assault layout, but there's no scripted assault mission yet.
 - Plants in the jungle hide bodies but don't stop bullets (by design).

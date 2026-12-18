@@ -55,6 +55,8 @@ export class PauseMenu {
             .map((q) => `<button class="pm-chip" data-quality="${q}">${QUALITY_NAME[q]}</button>`)
             .join('')}</div>
           <button class="pm-opt toggle" data-act="fps"></button>
+          <button class="pm-opt toggle" data-act="bodyCam"></button>
+          <button class="pm-opt toggle" data-act="portPace" title="Team matches on Neon Docks and Old Port"></button>
           <button class="pm-opt toggle" data-act="tips"></button>
         </div>
       </div>`;
@@ -111,8 +113,8 @@ export class PauseMenu {
         this.settings.fps = FPS_CAPS[(i + 1) % FPS_CAPS.length];
         this.sync();
         this.onChange(this.settings);
-      } else if (act === 'tips') {
-        this.settings.tips = !this.settings.tips;
+      } else if (act === 'tips' || act === 'bodyCam' || act === 'portPace') {
+        this.settings[act] = !this.settings[act];
         this.sync();
         this.onChange(this.settings);
       } else if (act === 'mute') {
@@ -135,6 +137,12 @@ export class PauseMenu {
     this.muteBtn.classList.toggle('on', this.settings.muted);
     for (const b of Array.from(this.root.querySelectorAll<HTMLElement>('[data-quality]'))) b.classList.toggle('on', b.dataset.quality === this.settings.quality);
     this.root.querySelector('[data-act="fps"]')!.innerHTML = `<span>FRAME RATE</span><b>${this.settings.fps} FPS</b>`;
+    const bodyCam = this.root.querySelector<HTMLButtonElement>('[data-act="bodyCam"]')!;
+    bodyCam.innerHTML = `<span>BODY CAM · BETA</span><b>${this.settings.bodyCam ? 'ON' : 'OFF'}</b>`;
+    bodyCam.setAttribute('aria-pressed', String(this.settings.bodyCam));
+    const pace = this.root.querySelector<HTMLButtonElement>('[data-act="portPace"]')!;
+    pace.innerHTML = `<span>PORT PACE</span><b>${this.settings.portPace ? 'TACTICAL' : 'CLASSIC'}</b>`;
+    pace.setAttribute('aria-pressed', String(this.settings.portPace));
     this.root.querySelector('[data-act="tips"]')!.innerHTML = `<span>CONTROL TIPS</span><b>${this.settings.tips ? 'ON' : 'OFF'}</b>`;
   }
 

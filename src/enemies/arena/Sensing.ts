@@ -20,8 +20,8 @@ import { ARENA_SEE } from '../../world/Visibility';
 
   12.0: the human is a viewer too (his team's shared spotting: the minimap and the bots' board). A
   viewer may bring its own `view`: a field of view it never sees outside (a screen, not 220° of
-  awareness) and its own re-check interval. His pairs share the budget and the pair cache, so a
-  hostile bot that already checked its line to him answers his check for free.
+  awareness) and its own re-check interval. All use the same budget. Only the standard view shares
+  the bots' pair cache, since a body camera can be behind cover while the body is visible.
 
   Pure apart from the `los` callback (no three.js scene, no clocks): the arena tests drive it.
 */
@@ -50,7 +50,7 @@ export interface SenseAgent {
    * 12.0: a viewer with a field of view (cos of its half-angle; nothing outside it is seen, alerted
    * or not) and one re-check interval for everything inside it (the human).
    */
-  readonly view?: { cos: number; every: number };
+  readonly view?: { cos: number; every: number; readonly eye?: THREE.Vector3 };
 }
 
 interface Pair {
@@ -85,6 +85,10 @@ export interface SensingStats {
 const EVERY = [ARENA.sense.targetEvery, ARENA.sense.targetEvery, ARENA.sense.hotEvery, ARENA.sense.coneEvery, ARENA.sense.behindEvery];
 const _eye = new THREE.Vector3();
 const _to = new THREE.Vector3();
+
+function sightOrigin(me: SenseAgent['self'], eye?: THREE.Vector3) {
+  return eye ? _eye.copy(eye) : _eye.set(me.pos.x, me.pos.y + 1.55 - 0.55 * me.crouch, me.pos.z);
+}
 
 export class Sensing {
   rays = ARENA.sense.rays;
@@ -140,6 +144,8 @@ export class Sensing {
     for (const a of agents) {
       const me = a.self;
       if (!me.alive) continue;
+      const eye = a.view?.eye;
+      const origin = eye ?? me.pos;
       const fx = Math.sin(me.yaw), fz = Math.cos(me.yaw);
       for (const h of hostiles(a)) {
         if (!h.alive || h.team === me.team) continue;
@@ -148,7 +154,7 @@ export class Sensing {
           s = { vis: false, since: -Infinity, last: -Infinity, at: -Infinity, next: 0 };
           a.seen.set(h.uid, s);
         }
-        const dx = h.pos.x - me.pos.x, dz = h.pos.z - me.pos.z;
+        const dx = h.pos.x - origin.x, dz = h.pos.z - origin.z;
         const d2 = dx * dx + dz * dz;
         const d = Math.sqrt(d2);
         // Pre-filters, no ray: out of range; behind its back and nothing drew its eye there.
@@ -158,9 +164,8 @@ export class Sensing {
         }
         // 34.0: the ground fog along the line, eye (crouch-aware) to chest: what the player would see.
         if (this.fog) {
-          _eye.set(me.pos.x, me.pos.y + 1.55 - 0.55 * me.crouch, me.pos.z);
           _to.set(h.pos.x, h.pos.y + h.chestY, h.pos.z);
-          s.clarity = 1 - this.fog(_eye, _to);
+          s.clarity = 1 - this.fog(sightOrigin(me, eye), _to);
           if (s.clarity < ARENA_SEE) {
             s.vis = false;
             this.fogCut++;
@@ -215,7 +220,10 @@ export class Sensing {
     this.stats.checks++;
     const key = Sensing.key(me.uid, h.uid);
     const lo = me.uid < h.uid ? me : h, hi = lo === me ? h : me;
-    const c = this.cache.get(key);
+    // A custom eye cannot borrow the reverse ray or answer it. The human's
+    // own check interval (120 ms) already exceeds the cache lifetime (60 ms).
+    const eye = a.view?.eye;
+    const c = eye ? undefined : this.cache.get(key);
     const S = ARENA.sense;
     let vis: boolean;
     let rays = 0;
@@ -225,26 +233,28 @@ export class Sensing {
     } else {
       if (left < 1) return -1;
       // Eyes (crouch-aware) to the chest; on a miss, to the head if the budget allows.
-      _eye.set(me.pos.x, me.pos.y + 1.55 - 0.55 * me.crouch, me.pos.z);
+      const from = sightOrigin(me, eye);
       _to.set(h.pos.x, h.pos.y + h.chestY, h.pos.z);
-      vis = this.los(_eye, _to);
+      vis = this.los(from, _to);
       rays = 1;
       if (!vis && left >= 2) {
         _to.set(h.pos.x, h.pos.y + h.headY, h.pos.z);
-        vis = this.los(_eye, _to);
+        vis = this.los(from, _to);
         rays = 2;
       }
-      if (vis && this.hidden && this.hidden(_eye, _to)) vis = false;
+      if (vis && this.hidden && this.hidden(from, _to)) vis = false;
       this.stats.rays += rays;
-      const e = c ?? ({} as Pair);
-      e.vis = vis;
-      e.t = now;
-      e.lo = lo.uid;
-      e.ax = lo.pos.x;
-      e.az = lo.pos.z;
-      e.bx = hi.pos.x;
-      e.bz = hi.pos.z;
-      if (!c) this.cache.set(key, e);
+      if (!eye) {
+        const e = c ?? ({} as Pair);
+        e.vis = vis;
+        e.t = now;
+        e.lo = lo.uid;
+        e.ax = lo.pos.x;
+        e.az = lo.pos.z;
+        e.bx = hi.pos.x;
+        e.bz = hi.pos.z;
+        if (!c) this.cache.set(key, e);
+      }
     }
     if (vis) {
       if (!s.vis) {

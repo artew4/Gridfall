@@ -7,6 +7,9 @@ import { gunModelsGen, mercModel } from '../weapons/models';
 import type { EnemyLook } from '../types';
 import type { TeamId } from '../../combat/Team';
 import { DESERT_CAMO, DESERT_GEAR, DESERT_GUN, DESERT_TAPE } from '../desertCamo';
+import { portFinish } from '../weapons/PortFinish';
+import { portCamo, portTemplate, type OperatorTemplate } from './PortOperators';
+import { portGait } from '../../enemies/PortGait';
 
 /*
   14.0, Team Deathmatch operators: the "cyberpunk mercenary" skin both teams wear on every TDM map.
@@ -46,8 +49,11 @@ import { DESERT_CAMO, DESERT_GEAR, DESERT_GUN, DESERT_TAPE } from '../desertCamo
  * camo (the same palette as the player's sleeves: blotches in object space, a shader on the body
  * material), plates, helmet and pouches in the team's khaki (ALPHA's greener, OMEGA's browner), the
  * accents not lit but tape in the HUD's colours, amber shooting glasses for the visor.
+ *
+ * 'port' (Neon Docks and Old Port) uses its own indexed templates, sewn field
+ * gear and taped sleeves, with a pack or radio assigned by the roster slot.
  */
-export type OperatorKit = 'night' | 'corporate' | 'desert';
+export type OperatorKit = 'night' | 'corporate' | 'desert' | 'port';
 
 interface KitSpec {
   armor: number;
@@ -64,6 +70,17 @@ interface KitSpec {
 }
 
 const KITS: Record<OperatorKit, KitSpec> = {
+  port: {
+    armor: 0x585946,
+    cloth: 0x686958,
+    webbing: 0x363b34,
+    boots: 0x292c27,
+    team: { alpha: 0x36596e, omega: 0x906042 },
+    gun: 0x434744,
+    visor: 0x172327,
+    surface: { roughness: .88, metalness: .035, env: .4 },
+    glow: .22,
+  },
   night: {
     armor: 0x33363c,
     cloth: 0x1c1d21,
@@ -123,7 +140,9 @@ function sharedOf(kit: KitSpec) {
   for (const x of Object.values(m)) x.userData.shared = true;
   return m;
 }
-const SHARED: Record<OperatorKit, ReturnType<typeof sharedOf>> = { night: sharedOf(KITS.night), corporate: sharedOf(KITS.corporate), desert: sharedOf(KITS.desert) };
+const SHARED: Record<OperatorKit, ReturnType<typeof sharedOf>> = {
+  night: sharedOf(KITS.night), corporate: sharedOf(KITS.corporate), desert: sharedOf(KITS.desert), port: sharedOf(KITS.port),
+};
 
 /** Accent colours (HDR: over the 1.0 bloom threshold, a small halo, not a lamp). */
 export const OPERATOR_ACCENT: Record<TeamId, THREE.Color> = {
@@ -184,19 +203,25 @@ function cyl(rt: number, rb: number, h: number, seg = 6) {
 }
 
 /** Merged geometry per (frame, kit, team, pivot, layer group), shared by every rig built from it. */
-const templates = new Map<string, Map<string, { body?: THREE.BufferGeometry; glow?: THREE.BufferGeometry; visor?: THREE.BufferGeometry }>>();
+const templates = new Map<string, OperatorTemplate>();
 /** DEV: rigs built, and how many of them had to merge geometry (the first of each kit and team). */
 export const rigStats = { built: 0, merged: 0 };
 
 const _e = new THREE.Euler();
 const _col = new THREE.Color();
 
-function buildMerc(team: TeamId, kitId: OperatorKit, frame: 'gunner' | 'light'): Rig {
+function buildMerc(team: TeamId, kitId: OperatorKit, frame: 'gunner' | 'light', radio = false): Rig {
   rigStats.built++;
   const kit = KITS[kitId];
+  const port = kitId === 'port';
   // 67.0: the Blender operator (models.ts) once it's loaded, else the 22.0 boxes.
-  const model = mercModel();
-  const key = `${frame}/${kitId}/${team}/${model ? `m${gunModelsGen()}` : 'boxes'}`;
+  const model = port ? null : mercModel();
+  const source = port ? (radio ? 'radio' : 'pack') : model ? `m${gunModelsGen()}` : 'boxes';
+  const key = `${frame}/${kitId}/${team}/${source}`;
+  if (port && !templates.has(key)) {
+    templates.set(key, portTemplate(kitColours(kitId, team), radio, frame === 'light'));
+    rigStats.merged++;
+  }
   const cached = templates.get(key);
   const parts = new Map<string, { layer: Layer; geo: THREE.BufferGeometry; m: THREE.Matrix4 }[]>();
   const pivots = new Map<string, THREE.Group>();
@@ -274,7 +299,8 @@ function buildMerc(team: TeamId, kitId: OperatorKit, frame: 'gunner' | 'light'):
     add(`leg${side}`, taper(0.15, 0.44, 0.17, 0.17, 0.19), 'cloth', 0, -0.22, 0);
     add(`leg${side}`, box(0.12, 0.2, 0.04), 'armor', 0, -0.2, 0.1);
     add(`leg${side}`, box(0.05, 0.12, 0.1), 'webbing', sx * 0.09, -0.24, 0.02);
-    pv(`knee${side}`, pivots.get(`leg${side}`)!, 0, -0.46, 0);
+    const knee = pv(`knee${side}`, pivots.get(`leg${side}`)!, 0, -0.46, 0);
+    if (port) pv(`boot${side}`, knee, 0, light ? -.37 : -.46, 0);
     add(`knee${side}`, taper(0.12, 0.42, 0.14, 0.14, 0.15), 'cloth', 0, -0.21, 0);
     add(`knee${side}`, taper(0.13, 0.12, 0.06, 0.1, 0.05), 'armor', 0, -0.03, 0.09);
     add(`knee${side}`, box(0.1, 0.22, 0.04), 'armor', 0, -0.22, 0.08);
@@ -333,6 +359,10 @@ function buildMerc(team: TeamId, kitId: OperatorKit, frame: 'gunner' | 'light'):
 
   // The per-bot materials: the body (flashes on hits) and the glow (the team accents).
   const bodyMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: kit.surface.roughness, metalness: kit.surface.metalness, envMapIntensity: kit.surface.env });
+  if (port) {
+    bodyMat.map = portCamo();
+    portFinish(bodyMat, true);
+  }
   // 81.0: the desert kit: the cloth's camo, and tape (not a glow) in the team's colour.
   if (kitId === 'desert') desertCloth(bodyMat, team);
   const glowMat = new THREE.MeshBasicMaterial({ color: kitId === 'desert' ? DESERT_TAPE[team].clone().multiplyScalar(0.85) : OPERATOR_ACCENT[team].clone().multiplyScalar(kit.glow) });
@@ -367,12 +397,14 @@ function buildMerc(team: TeamId, kitId: OperatorKit, frame: 'gunner' | 'light'):
   const rig: Rig = {
     root, body, torso, head, armL, armR, foreL, foreR, handL, handR,
     legL: P('legL'), legR: P('legR'), kneeL: P('kneeL'), kneeR: P('kneeR'),
+    feet: port ? { L: P('bootL'), R: P('bootR') } : undefined,
     weapon, muzzle,
     armorMat: bodyMat, clothMat: bodyMat, glowMat, parts: meshes,
   };
   // Nothing geometric is the rig's own (shared templates); the per-bot materials are.
   root.userData.ownedGeos = [];
   root.userData.ownedMats = [bodyMat, glowMat];
+  if (port && !light) portGait(rig);
   return rig;
 }
 
@@ -438,11 +470,11 @@ export function setRigGun(rig: Rig, id: WeaponId) {
   return true;
 }
 
-function operators(team: TeamId, kit: OperatorKit): EnemyLook {
+function operators(team: TeamId, kit: OperatorKit, radio = false): EnemyLook {
   return {
     id: kit === 'night' ? `operator-${team}` : `operator-${kit}-${team}`,
-    buildRunner: () => buildMerc(team, kit, 'light'),
-    buildGunner: () => buildMerc(team, kit, 'gunner'),
+    buildRunner: () => buildMerc(team, kit, 'light', radio),
+    buildGunner: () => buildMerc(team, kit, 'gunner', radio),
     runnerAccent: SPARK[team],
     gunnerAccent: SPARK[team],
     organic: true,
@@ -460,4 +492,13 @@ export const OPERATOR_KITS: Record<OperatorKit, Record<TeamId, EnemyLook>> = {
   night: OPERATORS,
   corporate: { alpha: operators('alpha', 'corporate'), omega: operators('omega', 'corporate') },
   desert: { alpha: operators('alpha', 'desert'), omega: operators('omega', 'desert') },
+  port: { alpha: operators('alpha', 'port'), omega: operators('omega', 'port') },
 };
+
+const radioKits = { alpha: operators('alpha', 'port', true), omega: operators('omega', 'port', true) };
+
+/** Stable load-bearing gear per slot, with no random draw in the combat simulation. */
+export function operatorFor(setting: string, team: TeamId, slot: number, override?: OperatorKit): EnemyLook {
+  const kit = override ?? (setting === 'docks' || setting === 'oldport' ? 'port' : 'night');
+  return kit === 'port' && slot % 2 ? radioKits[team] : OPERATOR_KITS[kit][team];
+}

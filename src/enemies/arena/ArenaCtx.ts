@@ -2,6 +2,7 @@ import type { ArenaDirector } from './ArenaDirector';
 import type { Sensing } from './Sensing';
 import type { ThinkScheduler } from '../tactics/Scheduler';
 import type { TeamId } from '../../combat/Team';
+import type { PortPanels } from './PortBreach';
 
 /*
   The arena AI (7.0): Team Deathmatch bots that play like players, not like survival enemies.
@@ -576,6 +577,14 @@ export function pressureScale(k: number, form = PRESSURE.form) {
 
 /** DEV counters for the soak and the report (cheap: plain numbers, filled as things happen). */
 export interface ArenaStats {
+  portCover: { taken: number; peeks: number; returns: number };
+  // Guard trigger pulls include direct combat. cutShots / entryShots count only suppressive fire.
+  portPairs: {
+    formed: number; covering: number; guardShots: number; cutShots: number; entryShots: number;
+    /** Pairs that fired during both phases, all completed entries, and the intersection. */
+    both: number; through: number; bothThrough: number;
+  };
+  portWalls: { bursts: number; suppressionShots: number; attempts: number; breachShots: number; opened: number; crossed: number };
   /** 54.0: anchors that moved on from a post. */
   anchorMoves: number;
   /** 58.0: jumps by why (hit, miss, flip, vault, leap), and those within 1.2 m and 3 s of its last (in place). */
@@ -724,11 +733,19 @@ export function applyProfile(profile: ArenaProfile | undefined): () => void {
 }
 
 export function newArenaStats(): ArenaStats {
-  return { anchorMoves: 0, jumpWhy: {}, jumpRepeat: {}, jumpLog: [], windowDives: 0, idle: { t: 0, long: [], replans: { noRoute: 0, still: 0 } }, firstMid: { alpha: null, omega: null }, opening: { alpha: [0, 0, 0], omega: [0, 0, 0] }, plans: [], instinct: { chases: 0, chaseEnd: { kill: 0, other: 0, lost: 0, time: 0, hurt: 0, healed: 0, home: 0, died: 0 }, chaseOnPlayer: 0, grudges: 0, grudgeKills: 0, punishes: 0, punishKills: 0, covers: 0, coverKills: 0, reacquired: 0 }, jumps: 0, vaults: 0, pushes: 0, pushKills: 0, breaks: 0, switches: 0, switchWhy: { lost: 0, shotAt: 0, threat: 0, flank: 0 }, aware: { heardClose: 0, protectedHits: 0, snaps: 0, scans: 0 }, shots: 0, aimedShots: 0, hipShots: 0, aimT: 0, aimedRange: [], hipRange: [], aimedHitRange: [], hipHitRange: [], fogShots: 0, reactions: [], aliveT: 0, movingT: 0, breakT: 0, crouchT: 0, speedSum: 0, perBot: {}, laneMoves: 0, flanks: 0, flankHigh: 0, flankArrive: 0, patrolArrive: 0, watchHolds: 0, watchT: 0, approaches: 0, crowdFlanks: 0, sprintWhy: { cross: 0, flank: 0, push: 0, retreat: 0, rotate: 0 }, exhaustedT: 0, emptied: 0, staminaAtEngage: [], holdT: 0, holdArrive: 0, flankEngage: 0, flankKills: 0, retreats: 0, retreatWhy: { unseen: 0, outnumbered: 0 }, retreatLived: 0, retreatDeaths: 0, slides: 0, slideWhy: { push: 0, dive: 0, exposed: 0, evade: 0 }, evades: 0, capSkips: 0, follows: 0, stalks: 0, warnShots: 0, recovers: 0, recoverEnd: { healed: 0, timeout: 0, cornered: 0 }, anchorArrive: 0 };
+  return {
+    portCover: { taken: 0, peeks: 0, returns: 0 },
+    portPairs: { formed: 0, covering: 0, guardShots: 0, cutShots: 0, entryShots: 0, both: 0, through: 0, bothThrough: 0 },
+    portWalls: { bursts: 0, suppressionShots: 0, attempts: 0, breachShots: 0, opened: 0, crossed: 0 },
+    anchorMoves: 0, jumpWhy: {}, jumpRepeat: {}, jumpLog: [], windowDives: 0, idle: { t: 0, long: [], replans: { noRoute: 0, still: 0 } }, firstMid: { alpha: null, omega: null }, opening: { alpha: [0, 0, 0], omega: [0, 0, 0] }, plans: [], instinct: { chases: 0, chaseEnd: { kill: 0, other: 0, lost: 0, time: 0, hurt: 0, healed: 0, home: 0, died: 0 }, chaseOnPlayer: 0, grudges: 0, grudgeKills: 0, punishes: 0, punishKills: 0, covers: 0, coverKills: 0, reacquired: 0 }, jumps: 0, vaults: 0, pushes: 0, pushKills: 0, breaks: 0, switches: 0, switchWhy: { lost: 0, shotAt: 0, threat: 0, flank: 0 }, aware: { heardClose: 0, protectedHits: 0, snaps: 0, scans: 0 }, shots: 0, aimedShots: 0, hipShots: 0, aimT: 0, aimedRange: [], hipRange: [], aimedHitRange: [], hipHitRange: [], fogShots: 0, reactions: [], aliveT: 0, movingT: 0, breakT: 0, crouchT: 0, speedSum: 0, perBot: {}, laneMoves: 0, flanks: 0, flankHigh: 0, flankArrive: 0, patrolArrive: 0, watchHolds: 0, watchT: 0, approaches: 0, crowdFlanks: 0, sprintWhy: { cross: 0, flank: 0, push: 0, retreat: 0, rotate: 0 }, exhaustedT: 0, emptied: 0, staminaAtEngage: [], holdT: 0, holdArrive: 0, flankEngage: 0, flankKills: 0, retreats: 0, retreatWhy: { unseen: 0, outnumbered: 0 }, retreatLived: 0, retreatDeaths: 0, slides: 0, slideWhy: { push: 0, dive: 0, exposed: 0, evade: 0 }, evades: 0, capSkips: 0, follows: 0, stalks: 0, warnShots: 0, recovers: 0, recoverEnd: { healed: 0, timeout: 0, cornered: 0 }, anchorArrive: 0 };
 }
 
 /** What an arena bot reads from its team's context (EnemyCtx.arena). */
 export interface ArenaCtx {
+  /** Shared with the player's movement profile, updated before sensing. */
+  tactical?: boolean;
+  oldPort?: boolean;
+  panels?: PortPanels;
   director: ArenaDirector;
   sensing: Sensing;
   sched: ThinkScheduler;

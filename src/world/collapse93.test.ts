@@ -75,6 +75,13 @@ describe('93.0: a scaffold tower', () => {
     // Away from the blast (it stood on its +z side): towards -z, its height long.
     expect(b.z).toBeLessThan(a.z - 4);
   });
+  it('repairs a tower that survived the previous match', () => {
+    const t = tower();
+    t.c.blast(new THREE.Vector3(1.4, 0.3, 2.4), FRAG_BLAST.breach!);
+    t.c.reset();
+    expect(t.c.towers[0].hp).toBe(TOWER.hp);
+    expect(t.col.colliders).toHaveLength(1);
+  });
   it('a reset stands it up again', () => {
     const t = tower();
     t.c.blast(new THREE.Vector3(1.4, 1, 1.5), ROCKET_BLAST.breach!);
@@ -95,6 +102,11 @@ describe("93.0: a wall's span", () => {
     // Rockets along its foot.
     for (const x of [0.8, 3, 5.2]) d.blast(new THREE.Vector3(x, 0.3, -0.1), ROCKET_BLAST.breach!);
     expect(slumped).toBe(1);
+    expect(col.colliders.length).toBeGreaterThan(0);
+    const row = () => col.lineOfSight(new THREE.Vector3(3, 2.75, -1), new THREE.Vector3(3, 2.75, 1));
+    expect(row()).toBe(false);
+    d.update(SLUMP.time * 0.7);
+    expect(row()).toBe(true);
     expect(col.colliders.length).toBeGreaterThan(0);
     for (let s = 0; s < SLUMP.time + 0.1; s += 1 / 30) d.update(1 / 30);
     expect(col.colliders.length).toBe(0);

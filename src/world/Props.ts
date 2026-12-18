@@ -74,6 +74,7 @@ export class Props {
     if (opts.vault !== undefined) c.vault = opts.vault;
     const prop: Prop = { min: c.min.clone(), max: c.max.clone(), kind, cols: [c], hp: PROPS[kind].hp, broken: false, ranges: [] };
     c.wreck = (_hit, _dir, dmg) => this.hurt(prop, dmg * PROPS[kind].round);
+    c.holdsMark = () => !prop.broken;
     const b = new StaticBuilder();
     draw(b);
     this.props.push(prop);

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { FRAG, planThrow } from '../../combat/Explosives';
+import { PORT_PACE } from '../../combat/PortPace';
 import type { LiveGrenade } from '../../combat/Grenades';
 import type { RayHit } from '../../world/Collision';
 import type { Combatant } from '../../combat/Team';
@@ -16,11 +17,13 @@ import type { ArenaContact } from './ArenaDirector';
 import { ARENA_SEE, contrastAt, densityOfSightRange, fogRange } from '../../world/Visibility';
 import { ARMORY, type BotArm } from '../../entities/weapons/armory';
 import type { ArenaRole } from './Roles';
+import { PortBreach } from './PortBreach';
+import { hardCover, PortCover } from './PortCover';
 
 /*
   The deathmatch brain (7.0): one per arena bot. Two rates, like 5.0, but both fast:
    - decide (scheduled, 0.06–0.15 s; at once when a hostile comes into view or it gets shot): pick the
-     target and the state, plan goals. No rays here: every sightline comes from Sensing.
+     target and the state, plan goals. Sensing owns visibility, local cover probes draw on the scheduler.
    - act (every frame): aim, fire, strafe, sprint, jump, vault, swing.
 
   States
@@ -205,6 +208,8 @@ export class DeathmatchBrain implements Thinker, SenseAgent {
   reloadT = 0;
   private burstLeft: number;
   private shotT = 0;
+  private readonly cover = new PortCover();
+  private readonly breach = new PortBreach();
   private strafeDir = 1;
   private flipT = 0;
   private probeT = 0;
@@ -368,7 +373,7 @@ export class DeathmatchBrain implements Thinker, SenseAgent {
     }
     const V2 = this.chaseCand;
     this.chaseCand = null;
-    if (!V2 || this.chasing || !C.on || me.kind !== 'gunner' || holding(dir) || this.watchAt || (ARENA.roles.on && this.role === 'anchor')) return;
+    if (!V2 || this.chasing || this.breach.canEngage || !C.on || me.kind !== 'gunner' || holding(dir) || this.watchAt || (ARENA.roles.on && this.role === 'anchor')) return;
     if (!V2.alive || V2.hpFrac > C.hp || this.dealtTo(V2.uid, now) < C.dealt) return;
     if (now - (this.chaseRolled.get(V2.uid) ?? -Infinity) < C.reroll) return;
     this.chaseRolled.set(V2.uid, now);
@@ -550,6 +555,8 @@ export class DeathmatchBrain implements Thinker, SenseAgent {
   }
 
   died(A: ArenaCtx | undefined) {
+    this.breach.reset();
+    this.cover.reset();
     if (A) this.endChase(A, 'died');
     A?.director.releasePush(this.self.uid);
     A?.director.releaseFlank(this.self.uid);
@@ -689,6 +696,8 @@ export class DeathmatchBrain implements Thinker, SenseAgent {
   private jumpT = -Infinity;
 
   private tryJump(ctx: EnemyCtx, vault: boolean, vy = ARENA.jumpV, why = 'other') {
+    // Keep obstacle traversal and melee lunges. Drop the random firefight hops.
+    if (this.cover.active || this.breach.active || (ctx.arena?.tactical && !vault && why !== 'leap')) return false;
     if (this.self.airborne || this.self.sliding || (!vault && (this.jumpCd > 0 || this.swing))) return false;
     // 58.0: no jump on the spot it jumped from a moment ago: whatever it was went nowhere (a vault that
     // came down where it started, a hop into a wall); it walks for a while, the route picks another way.
@@ -856,14 +865,19 @@ export class DeathmatchBrain implements Thinker, SenseAgent {
       this.bloom = had ? Math.max(this.bloom * ARENA.switchBloom, ARENA.bloom * 0.5) : ARENA.bloom;
       // Sight-to-shot measures the decision, not the magazine: a pick made mid-reload isn't timed.
       this.reactPending = !!best && !this.reloading;
+      if (A.tactical && best && !this.reloading) {
+        // A brief recognition beat on each new target. Still turn and seek cover immediately.
+        this.shotT = Math.max(this.shotT, PORT_PACE.acquire + this.persona.react * 0.6);
+      }
     }
     if (this.target?.uid !== this.flankedOn && this.state !== 'flank') this.flankedOn = -1;
     const T = this.target;
-    // 41.0: what it chases, for the team's engagement cap.
-    dir.commit(me.uid, T ? T.uid : -1, now, T?.pos);
     const tv = T !== null && this.visible(T);
     const contact = T ? dir.contacts.get(T.uid) ?? null : null;
-    const dT = T ? Math.hypot(T.pos.x - me.pos.x, T.pos.z - me.pos.z) : Infinity;
+    const known = A.tactical && !tv ? contact?.pos : T?.pos;
+    // 41.0: what it chases, for the team's engagement cap.
+    dir.commit(me.uid, T ? T.uid : -1, now, known);
+    const dT = known ? Math.hypot(known.x - me.pos.x, known.z - me.pos.z) : Infinity;
 
     // ---- State.
     const gunner = me.kind === 'gunner';
@@ -940,13 +954,17 @@ export class DeathmatchBrain implements Thinker, SenseAgent {
       const reach = !gunner || dT <= me.arm.pushRange;
       // 42.0: an anchor never leaves its post to rush, flank or go round; a wolf never goes round with a crowd.
       const anchor = ARENA.roles.on && this.role === 'anchor';
-      if (!pushing && hurt && reach && (tv || !gunner) && !anchor && dir.claimPush(me.uid, T.uid, now, !gunner)) {
+      // On Old Port finish the sidestep back to cover before starting a new rush.
+      // An immediate chance to catch a reload (below) can still interrupt it.
+      const teamed = A.tactical && this.breach.canEngage;
+      const finishPeek = A.tactical && A.oldPort && this.cover.active;
+      if (!pushing && !teamed && !finishPeek && hurt && reach && (tv || !gunner) && !anchor && dir.claimPush(me.uid, T.uid, now, !gunner)) {
         this.pushUntil = now + ARENA.pushMax;
         pushing = true;
       }
       // 55.0: caught reloading close: a roll (once a reload) to rush it while its gun is empty.
       const PU = I.punish;
-      if (!pushing && I.on && PU.on && gunner && tv && T.reloading && !anchor && !HOLD && dT <= me.arm.pushRange * PU.range && (this.punishFor !== T.uid || now - this.punishT > 3)) {
+      if (!pushing && !teamed && I.on && PU.on && gunner && tv && T.reloading && !anchor && !HOLD && dT <= me.arm.pushRange * PU.range && (this.punishFor !== T.uid || now - this.punishT > 3)) {
         this.punishFor = T.uid;
         this.punishT = now;
         if (Math.random() < PU.p * ag) {
@@ -957,14 +975,29 @@ export class DeathmatchBrain implements Thinker, SenseAgent {
         }
       }
       // 12.0: out of its sight but in a teammate's (the shared spotting): go round.
-      const flanking = !pushing && !tv && !!contact && !LS && !anchor && this.wantsFlank(ctx, A, T, contact, now);
+      const flanking = !pushing && !teamed && !tv && !!contact && !LS && !anchor && this.wantsFlank(ctx, A, T, contact, now);
       // 32.0: one of a crowd fighting from one spot goes round, shooting as it goes (ARENA.space).
-      const going = !pushing && tv && !LS && !anchor && !wolf && this.crowdFlank(ctx, A, T, now);
+      const going = !pushing && !teamed && tv && !LS && !anchor && !wolf && this.crowdFlank(ctx, A, T, now);
       // 42.0: a wolf behind one that faces away closes in before it fires.
-      const stalk = !pushing && tv && !LS && this.stalkable(T, dT, now);
+      const stalk = !pushing && !teamed && tv && !LS && this.stalkable(T, dT, now);
       next = pushing ? 'push' : stalk ? 'stalk' : going ? 'flank' : tv ? 'engage' : flanking ? 'flank' : 'hunt';
       // 44.0: with the fronts a frontliner (and an anchor with no post) walks its lane to the line; a wolf still prowls.
     } else next = holding(A.director) ? 'hold' : A.director.patrol && !(A.director.fronts && !wolf) ? 'patrol' : 'advance';
+    // Keep an angle while ducked out of sight. A retreat, chase, post or urgent push still wins.
+    const sameShooter = A.oldPort && tv && T === this.snipedBy;
+    const support = A.tactical && this.breach.canEngage && !holding(dir) && !this.reloading &&
+      (next === 'engage' || next === 'advance' || next === 'patrol' || next === 'hunt' || next === 'flank' || next === 'push');
+    if (A.tactical && !support && T && (tv || !this.breach.active) &&
+      (next === 'engage' || next === 'hunt' || (next === 'break' && (!this.evading || sameShooter)) || (next === 'flank' && this.cover.active))) {
+      if (this.cover.decide(ctx, me, T, tv, this.reloading, this.alert.get(T.uid), A.oldPort && tv ? this.reachOf(T, now) : undefined)) {
+        this.evading = false;
+        if (next === 'flank') {
+          dir.releaseFlank(me.uid);
+          this.flankGoal = null;
+        }
+        next = 'engage';
+      }
+    } else this.cover.reset();
     this.setState(next, ctx, A);
     this.recoverWanted = false;
     if (retreatWhy) {
@@ -1008,12 +1041,36 @@ export class DeathmatchBrain implements Thinker, SenseAgent {
     // A runner closing in leaps the last metres now and then.
     if (!gunner && tv && dT > 4 && dT < 9 && Math.random() < 0.08) this.tryJump(ctx, false, ARENA.jumpV, 'leap');
 
-    this.considerSlide(ctx, A, next, T, dT, now);
+    const advance = next === 'advance' || next === 'patrol' || next === 'hunt' || next === 'flank' || next === 'chase';
+    // A sentry can return fire through a partition without abandoning its post to make a door.
+    if (!support) {
+      if (this.breach.supporting) this.breach.reset();
+      if (A.tactical && gunner && !tv && !this.reloading && !this.cover.active && !holding(dir) && (advance || next === 'hold' || next === 'push')) {
+        this.breach.decide(ctx, me, advance ? this.goal : null, contact, this.ammo, () => this.freeGuards(ctx));
+      } else this.breach.reset();
+    }
+    if (!this.cover.active && !this.breach.active) this.considerSlide(ctx, A, next, T, dT, now);
 
     const iv = tv && dT < ARENA.decide.closeDist ? ARENA.decide.close : T ? ARENA.decide.far : ARENA.decide.calm;
     // 12.0: wider jitter (7.0: ±15%), so bots that saw the same thing drift apart in time.
     const J = ARENA.persona.jitter;
     this.nextThink = now + iv * (1 - J + 2 * J * Math.random());
+  }
+
+  /** Only uncommitted gunmen in this group. No pulling a sentry off a post or a friend out of cover. */
+  private freeGuards(ctx: EnemyCtx) {
+    const mates = [];
+    for (const f of ctx.friends ?? []) {
+      if (f === this.self || f.team !== this.self.team || !f.alive || f.isPlayer || f.reloading || f.hpFrac < 0.48 ||
+        ctx.time - f.pressureT < 0.9 || f.pos.distanceToSquared(this.self.pos) > 12 ** 2 ||
+        !('brain' in f) || !(f.brain instanceof DeathmatchBrain)) continue;
+      const b = f.brain;
+      if (b.self.kind !== 'gunner' || b.self.sliding || b.self.airborne || b.ammo < 3 || b.watchAt ||
+        b.cover.active || b.breach.active || b.visible(b.target) || b.swing || b.recoverWanted ||
+        !(b.state === 'advance' || b.state === 'hunt' || b.state === 'patrol' || b.state === 'flank')) continue;
+      mates.push({ body: b.self, breach: b.breach });
+    }
+    return mates;
   }
 
   // ------------------------------------------------------------------ 12.0: retreat, flank, slide
@@ -1623,6 +1680,10 @@ export class DeathmatchBrain implements Thinker, SenseAgent {
     const eye = _v.set(T.pos.x, T.pos.y + 1.6, T.pos.z);
     for (let k = 0; k < Math.min(2, cands.length); k++) {
       const p = cands[k][1];
+      if (A.tactical) {
+        if (hardCover(ctx, p, T.pos)) { this.hop = p.clone(); return true; }
+        continue;
+      }
       const chest = new THREE.Vector3(p.x, p.y + 1.1, p.z);
       if (ctx.concealment && ctx.concealment(eye, chest) < 0.35) {
         this.hop = p.clone();
@@ -1652,17 +1713,23 @@ export class DeathmatchBrain implements Thinker, SenseAgent {
   /** The nearest spot within 7 m the threat can't see (one ray each, two tries), else null (it strafes out). */
   private breakSpot(ctx: EnemyCtx, A: ArenaCtx, T: Combatant, radius = ARENA.breakRadius): THREE.Vector3 | null {
     const me = this.self;
+    const threat = A.tactical && !this.visible(T) ? A.director.contacts.get(T.uid)?.pos : T.pos;
+    if (!threat) return null;
     const cands: [number, THREE.Vector3][] = [];
     for (const p of ctx.coverPoints) {
       const d = Math.hypot(p.x - me.pos.x, p.z - me.pos.z);
       if (d > radius || Math.abs(p.y - me.pos.y) > 1) continue;
-      const dt = Math.hypot(p.x - T.pos.x, p.z - T.pos.z);
+      const dt = Math.hypot(p.x - threat.x, p.z - threat.z);
       if (dt < 5) continue;
       // Away from the threat is better than towards it.
-      const away = ((me.pos.x - T.pos.x) * (p.x - me.pos.x) + (me.pos.z - T.pos.z) * (p.z - me.pos.z)) / Math.max(1, dt);
+      const away = ((me.pos.x - threat.x) * (p.x - me.pos.x) + (me.pos.z - threat.z) * (p.z - me.pos.z)) / Math.max(1, dt);
       cands.push([d - away * 0.3, p]);
     }
     cands.sort((a, b) => a[0] - b[0]);
+    if (A.tactical) {
+      for (const [, p] of cands.slice(0, 5)) if (hardCover(ctx, p, threat)) return p.clone();
+      return null;
+    }
     const eye = new THREE.Vector3(T.pos.x, T.pos.y + 1.6, T.pos.z);
     for (let k = 0; k < Math.min(2, cands.length); k++) {
       if (!A.sched.canAfford(1)) break;
@@ -1702,7 +1769,7 @@ export class DeathmatchBrain implements Thinker, SenseAgent {
     }
     // 65.0: somewhere far to be (ARENA.rotate).
     const R = ARENA.rotate;
-    if (R.on && this.goal && st !== 'hold' && Math.hypot(this.goal.x - me.pos.x, this.goal.z - me.pos.z) > R.far) return 'rotate';
+    if (R.on && !A.tactical && this.goal && st !== 'hold' && Math.hypot(this.goal.x - me.pos.x, this.goal.z - me.pos.z) > R.far) return 'rotate';
     return null;
   }
 
@@ -1733,9 +1800,9 @@ export class DeathmatchBrain implements Thinker, SenseAgent {
     // ---- Movement by state.
     // 21.0: the gun in hand sets the pace (the pistol runs fastest, the shotgun is heaviest).
     const agile = gunner ? me.arm.agility.run : 1;
-    const run = me.speed * (gunner ? ARENA.run : 1) * agile;
+    const run = me.speed * (gunner ? ARENA.run : 1) * agile * (A.tactical ? PORT_PACE.patrol : 1);
     // 30.0: the sprint needs a reason and the breath for it (Stamina.ts); otherwise it walks (`run`).
-    const full = me.speed * (gunner ? ARENA.sprint : 1.05) * agile;
+    const full = me.speed * (gunner ? ARENA.sprint : 1.05) * agile * (A.tactical ? PORT_PACE.rush : 1);
     const why = this.sprintReason(A, T, tv, gunner, now);
     const S = ARENA.stamina;
     // Optional sprints start with `reserve`, keep `floor` for the fight; a push keeps `pushFloor`.
@@ -1747,12 +1814,29 @@ export class DeathmatchBrain implements Thinker, SenseAgent {
     const sprint = ok ? full : run;
     // 90.0: a frag it has noticed near it: away from it first, whatever it was doing.
     const nade = this.swing ? null : this.nadeToFlee(ctx, now);
-    if (gunner && !nade) this.considerFrag(ctx, A, T, tv, now);
-    if (gunner && !nade && this.rockets > 0) this.considerRocket(ctx, A, T, tv, now);
+    if (!A.tactical || nade || this.swing) {
+      this.cover.reset();
+      this.breach.reset();
+    }
+    if (this.breach.active) {
+      if ((tv && !this.breach.canEngage) || this.reloading) this.breach.reset();
+      else this.breach.update(ctx, me, T?.alive ? T.uid : -1);
+      if (!this.breach.active) this.urgent = true;
+    }
+    if (gunner && !nade && !this.breach.active && !this.cover.active) {
+      this.considerFrag(ctx, A, T, tv, now);
+      if (this.rockets > 0) this.considerRocket(ctx, A, T, tv, now);
+    }
     if (nade) {
       this.flee(ctx, nade, full, desired);
     } else if (this.swing) {
       this.melee(dt, ctx, desired);
+    } else if (this.breach.active) {
+      crouch = this.breach.move(me, run, desired);
+      strafing = this.breach.canEngage && desired.lengthSq() > 0.1;
+    } else if (this.cover.active) {
+      crouch = this.cover.move(me, run, desired);
+      strafing = desired.lengthSq() > 0;
     } else if (this.state === 'engage' && gunner && T && Math.hypot(T.pos.x - me.pos.x, T.pos.z - me.pos.z) > this.reachOf(T, now)) {
       // Out of effective range: sprint up (no shots, see gun()) until it is in range.
       me.steer(T.pos, sprint, ctx, dt, desired);
@@ -1762,7 +1846,7 @@ export class DeathmatchBrain implements Thinker, SenseAgent {
       // 21.0: a pistol keeps its full run while aiming (no planted feet): it strafes hard the whole fight.
       const am = me.arm.agility.aimMove;
       const sp = this.aiming ? run * (am ?? (this.focusT < this.focusNeed ? ARENA.ads.focusMove : ARENA.ads.walk)) : run;
-      this.strafe(dt, ctx, T, sp, desired);
+      this.strafe(dt, ctx, T, A.tactical ? sp * PORT_PACE.strafe : sp, desired);
     } else if (this.state === 'push' && gunner && T && tv && this.hopping(ctx, A, T, now)) {
       // 19.0: hop from cover to cover towards it (the spot is out of its sight), firing on the way.
       if (me.steer(this.hop!, sprint, ctx, dt, desired) < 1) {
@@ -1870,9 +1954,19 @@ export class DeathmatchBrain implements Thinker, SenseAgent {
     // ---- Facing: the target, else where the threat was (pre-aim), else where it runs. Retreating it
     // runs, looking where it goes (12.0).
     const fleeing = this.state === 'retreat';
-    if (tv && !fleeing) {
-      const flight = Math.hypot(T.pos.x - me.pos.x, T.pos.z - me.pos.z) / ARENA.boltSpeed;
-      _aim.set(T.pos.x, T.pos.y + T.chestY, T.pos.z).addScaledVector(T.vel, flight);
+    if (this.breach.active && !tv) {
+      this.aimPoint.copy(this.breach.aim);
+      me.face(this.aimPoint, dt, ARENA.yawRate);
+    } else if (this.cover.active && !tv) {
+      this.aimPoint.copy(this.cover.threat).y += 1.15;
+      me.face(this.aimPoint, dt, ARENA.yawRate);
+    } else if (tv && !fleeing) {
+      // Between visibility probes use the team's last observation. Crossing a cardboard edge
+      // cannot keep updating the shooter's lead until the next probe reports the loss.
+      const report = A.tactical ? A.director.contacts.get(T.uid) : undefined;
+      const p = report?.pos ?? T.pos;
+      const flight = Math.hypot(p.x - me.pos.x, p.z - me.pos.z) / ARENA.boltSpeed;
+      _aim.set(p.x, p.y + T.chestY, p.z).addScaledVector(report?.vel ?? T.vel, flight);
       this.aimPoint.copy(_aim);
       me.face(_aim, dt, ARENA.yawRate);
     } else if (now < this.snapUntil && !fleeing) {
@@ -1895,15 +1989,16 @@ export class DeathmatchBrain implements Thinker, SenseAgent {
     } else if (this.scan && (this.state === 'patrol' || this.state === 'hold')) me.face(this.scan, dt, 5);
 
     // ---- Fire (gunner) and reload.
-    const holdFire = this.state === 'stalk' || this.state === 'recover';
+    const holdFire = this.state === 'stalk' || this.state === 'recover' || this.cover.hiding;
     if (gunner) this.gun(dt, ctx, A, tv && !fleeing && !holdFire ? T : null, strafing);
-    me.tac.phase = tv && gunner && !this.reloading ? (this.aiming && this.focusT < this.focusNeed ? 'aim' : 'fire') : this.reloading ? 'reload' : '';
+    me.tac.phase = this.reloading ? 'reload' : this.breach.active && !tv ? 'aim' :
+      tv && gunner && !this.cover.hiding ? (this.aiming && this.focusT < this.focusNeed ? 'aim' : 'fire') : '';
     if (this.aiming) A.stats.aimT += dt;
 
     // ---- Vault what's in the way; jump now and then.
     this.probeT -= dt;
     const hs = Math.hypot(desired.x, desired.z);
-    if (this.probeT <= 0 && hs > 1.5 && !me.airborne) {
+    if (this.probeT <= 0 && hs > 1.5 && !me.airborne && !this.cover.active && !this.breach.active) {
       this.probeT = 0.1;
       const h = me.wallAhead(ctx, desired.x / hs, desired.z / hs, _wallOut);
       if (h > 0) this.tryJump(ctx, true, Math.sqrt(2 * ARENA.gravity * (h + 0.3)), 'vault');
@@ -1934,7 +2029,7 @@ export class DeathmatchBrain implements Thinker, SenseAgent {
     // (a patrol area counted as looked at) and it thinks again now.
     const sp = Math.hypot(me.vel.x, me.vel.z);
     const W = ARENA.watchdog;
-    if (W.on && this.goal && !tv && MOVERS.has(this.state)) {
+    if (W.on && this.goal && !tv && !this.breach.active && MOVERS.has(this.state)) {
       this.noRouteT = me.noRoute ? this.noRouteT + dt : 0;
       this.stillT = sp < 0.3 && Math.hypot(this.goal.x - me.pos.x, this.goal.z - me.pos.z) > 2.5 ? this.stillT + dt : 0;
       if (this.noRouteT > W.noRoute || this.stillT > W.still) {
@@ -2131,6 +2226,10 @@ export class DeathmatchBrain implements Thinker, SenseAgent {
 
   /** 92.0: the cover it is behind (or making for) was blown away: it moves now. */
   onCoverLost(ctx: EnemyCtx) {
+    if (this.cover.active) {
+      this.cover.reset();
+      this.urgent = true;
+    }
     if (this.state === 'hold' || this.state === 'recover' || this.state === 'break') {
       this.goal = null;
       this.urgent = true;
@@ -2146,14 +2245,14 @@ export class DeathmatchBrain implements Thinker, SenseAgent {
     const tx = dx / d, tz = dz / d;
     this.flipT -= dt;
     if (this.flipT <= 0) {
-      this.flipT = rand(ARENA.flip[0], ARENA.flip[1]);
+      this.flipT = rand(ARENA.flip[0], ARENA.flip[1]) * (ctx.arena?.tactical ? PORT_PACE.reverseAfter : 1);
       const left = me.open(ctx, -tz, tx, 1.5), right = me.open(ctx, tz, -tx, 1.5);
       const prev = this.strafeDir;
       this.strafeDir = left && right ? (Math.random() < 0.5 ? 1 : -1) : left ? 1 : right ? -1 : -this.strafeDir;
       if (this.strafeDir !== prev && !this.aiming && Math.random() < ARENA.flipJump) this.tryJump(ctx, false, ARENA.jumpV, 'flip');
     } else if (this.probeT <= 0 && !me.open(ctx, -tz * this.strafeDir, tx * this.strafeDir, 1)) {
       this.strafeDir = -this.strafeDir;
-      this.flipT = rand(ARENA.flip[0], ARENA.flip[1]);
+      this.flipT = rand(ARENA.flip[0], ARENA.flip[1]) * (ctx.arena?.tactical ? PORT_PACE.reverseAfter : 1);
     }
     const [lo, hi] = me.arm.band;
     // 12.0: a bold bot keeps a closer band, a careful one a longer one.
@@ -2213,11 +2312,22 @@ export class DeathmatchBrain implements Thinker, SenseAgent {
       return;
     }
     this.shotT -= dt;
-    if (!T || this.shotT > 0) return;
+    if (this.shotT > 0 || (!T && !this.breach.active)) return;
     // Within the fire cone of where it aims.
-    const want = Math.atan2(_aim.x - me.pos.x, _aim.z - me.pos.z);
+    const aim = this.aimPoint;
+    const want = Math.atan2(aim.x - me.pos.x, aim.z - me.pos.z);
     const err = Math.abs(Math.atan2(Math.sin(want - me.yaw), Math.cos(want - me.yaw)));
     if (err > ARENA.fireCone) return;
+    if (!T) {
+      if (!this.breach.canFire(ctx, me, this.ammo)) return;
+      const range = Math.hypot(aim.x - me.pos.x, aim.z - me.pos.z);
+      const result = me.fireRound(ctx, aim, this.breach.spread, { aimed: false, range });
+      if (result === 'fired') {
+        this.breach.fired(ctx);
+        this.spentRound(A, range);
+      } else this.shotT = arm.burstGap;
+      return;
+    }
     // Aimed: nothing leaves the barrel until it has settled on the target; nothing beyond effective range.
     if (this.aiming && this.focusT < this.focusNeed) return;
     if (Math.hypot(T.pos.x - me.pos.x, T.pos.z - me.pos.z) > this.reachOf(T, ctx.time)) return;
@@ -2243,6 +2353,7 @@ export class DeathmatchBrain implements Thinker, SenseAgent {
       const side = Math.random() < 0.5 ? 1 : -1, w = ARENA.roles.warnMiss;
       _miss.set(_aim.x + (-dz / d) * side * w, _aim.y + 0.4, _aim.z + (dx / d) * side * w);
       if (me.fireRound(ctx, _miss, 0, { aimed: false, range: d }) === 'fired') {
+        if (this.breach.supporting) A.stats.portPairs.guardShots++;
         A.stats.warnShots++;
         A.stats.shots++;
         this.ammo--;
@@ -2285,6 +2396,18 @@ export class DeathmatchBrain implements Thinker, SenseAgent {
       return;
     }
     if (r !== 'fired') return;
+    if (this.breach.supporting) A.stats.portPairs.guardShots++;
+    this.spentRound(A, range);
+    if (this.reactPending && T) {
+      // From the moment it both saw this target and had it picked, to the first round at it.
+      const s = this.seen.get(T.uid);
+      if (s) A.stats.reactions.push(ctx.time - Math.max(s.since, this.switchT));
+      this.reactPending = false;
+    }
+  }
+
+  private spentRound(A: ArenaCtx, range: number) {
+    const arm = this.self.arm;
     A.stats.shots++;
     if (this.aiming) {
       A.stats.aimedShots++;
@@ -2293,18 +2416,13 @@ export class DeathmatchBrain implements Thinker, SenseAgent {
       A.stats.hipShots++;
       A.stats.hipRange.push(range);
     }
-    if (this.reactPending && T) {
-      // From the moment it both saw this target and had it picked, to the first round at it.
-      const s = this.seen.get(T.uid);
-      if (s) A.stats.reactions.push(ctx.time - Math.max(s.since, this.switchT));
-      this.reactPending = false;
-    }
     this.ammo--;
     // Aimed: short controlled bursts with a longer rest; hip: the long 7.0 bursts.
     if (--this.burstLeft > 0) this.shotT = arm.burstGap;
     else {
       this.burstLeft = this.aiming && arm.aim ? arm.aim.burst : arm.burst;
       this.shotT = this.aiming && arm.aim ? arm.aim.burstRest : arm.burstRest;
+      if (A.tactical) this.shotT += PORT_PACE.burstPause;
     }
   }
 

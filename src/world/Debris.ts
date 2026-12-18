@@ -15,6 +15,7 @@ interface Chunk {
   rot: THREE.Quaternion;
   axis: THREE.Vector3;
   spin: number;
+  paper: boolean;
   size: THREE.Vector3;
   /** Seconds since it came to rest (-1: moving), seconds alive. */
   restT: number;
@@ -24,6 +25,7 @@ interface Chunk {
 
 const _m = new THREE.Matrix4();
 const _q = new THREE.Quaternion();
+const _up = new THREE.Vector3(0, 1, 0);
 const _zero = new THREE.Matrix4().makeScale(0, 0, 0);
 const _c = new THREE.Color();
 
@@ -46,13 +48,13 @@ export class Debris {
     for (let i = 0; i < capacity; i++) {
       this.mesh.setMatrixAt(i, _zero);
       this.mesh.setColorAt(i, _c.set(0xffffff));
-      this.pool.push({ active: false, pos: new THREE.Vector3(), vel: new THREE.Vector3(), rot: new THREE.Quaternion(), axis: new THREE.Vector3(1, 0, 0), spin: 0, size: new THREE.Vector3(), restT: -1, age: 0, floor: 0 });
+      this.pool.push({ active: false, pos: new THREE.Vector3(), vel: new THREE.Vector3(), rot: new THREE.Quaternion(), axis: new THREE.Vector3(1, 0, 0), spin: 0, paper: false, size: new THREE.Vector3(), restT: -1, age: 0, floor: 0 });
     }
     scene.add(this.mesh);
   }
 
   /** A chunk at `at`, thrown at `vel`, `size` m across (a little uneven), in `colour`; 93.0: or `dims` exactly (a board). */
-  throw(at: THREE.Vector3, vel: THREE.Vector3, size: number, colour: number, dims?: THREE.Vector3) {
+  throw(at: THREE.Vector3, vel: THREE.Vector3, size: number, colour: number, dims?: THREE.Vector3, paper = false) {
     const i = this.next;
     this.next = (this.next + 1) % this.capacity;
     const c = this.pool[i];
@@ -67,7 +69,7 @@ export class Debris {
     else c.size.set(size * (0.7 + Math.random() * 0.5), size * (0.5 + Math.random() * 0.4), size * (0.6 + Math.random() * 0.5));
     c.restT = -1;
     c.age = 0;
-    c.floor = this.col.groundHeightAt(at.x, at.z, 0.05, at.y + 0.2, 0.6);
+    c.paper = paper;
     // A little variety in the wall's colour (bricks are never one shade).
     const k = 0.8 + Math.random() * 0.35;
     this.mesh.setColorAt(i, _c.set(colour).multiplyScalar(k));
@@ -84,20 +86,24 @@ export class Debris {
       c.age += dt;
       if (c.restT < 0) {
         c.vel.y -= DEBRIS.gravity * dt;
+        if (c.paper) c.vel.multiplyScalar(Math.exp(-2.2 * dt));
         c.pos.addScaledVector(c.vel, dt);
         c.rot.premultiply(_q.setFromAxisAngle(c.axis, c.spin * dt));
-        // The floor under it (looked up again as it travels: off a deck onto the street).
-        if (c.age < 0.05 || Math.abs(c.vel.x) + Math.abs(c.vel.z) > 0.5) c.floor = this.col.groundHeightAt(c.pos.x, c.pos.z, 0.05, c.pos.y + 0.3, 0.6);
+        // The first sample must be after recollide. Scraps slip past the narrow torn edges.
+        if (c.paper || c.age === dt || c.age < 0.05 || Math.abs(c.vel.x) + Math.abs(c.vel.z) > 0.5) {
+          c.floor = this.col.groundHeightAt(c.pos.x, c.pos.z, 0.05, c.pos.y + 0.3, 0.6, c.paper ? 'cardboard' : undefined);
+        }
         const bottom = c.floor + c.size.y * 0.5;
         if (c.pos.y < bottom) {
           c.pos.y = bottom;
-          if (c.vel.y < -1.5) {
+          if (!c.paper && c.vel.y < -1.5) {
             c.vel.y *= -DEBRIS.bounce;
             c.vel.x *= 0.55;
             c.vel.z *= 0.55;
             c.spin *= 0.5;
           } else {
             c.restT = 0;
+            if (c.paper) c.rot.setFromAxisAngle(_up, c.spin);
             c.vel.set(0, 0, 0);
           }
         }

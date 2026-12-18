@@ -167,6 +167,15 @@ function impact(kind: 'concrete' | 'metal' | 'wood' | 'glass' | 'sand' | 'body')
   };
 }
 
+/** A round punches through both skins of the board. The sheet flexes, then the fibres snap. */
+const CARDBOARD_HIT: Design = (r, sr) => {
+  const o = secs(0.09, sr);
+  nz(o, r, sr, 0, 0.07, 1.4, { type: 'bandpass', f: r.range(420, 640), to: 240 }, { t60: 0.06 }, 'pink');
+  nz(o, r, sr, 0, 0.015, 0.6, { type: 'bandpass', f: r.range(1800, 2600) }, { a: 0.0002, t60: 0.014 });
+  grains(o, r, sr, { n: 14, at: r.range(0.004, 0.009), spread: 0.04, fLo: 1600, fHi: 4700, amp: 0.32, len: 7, q: 1 });
+  return finish(o, sr, 0.8);
+};
+
 const WHIZ: Design = (r, sr) => {
   const o = secs(0.25, sr);
   // Doppler: the band falls as it passes, the crack at the closest point.
@@ -302,6 +311,18 @@ const TEAR: Design = (r, sr) => {
   return finish(o, sr, 0.85);
 };
 
+/** Corrugated board ripping along a seam. The flutes give in uneven bursts over a softer rustle. */
+const CARDBOARD_RIP: Design = (r, sr) => {
+  const rip = r.range(0.14, 0.2);
+  const o = secs(rip + 0.12, sr);
+  nz(o, r, sr, 0, rip + 0.11, 0.9, { type: 'bandpass', f: 850, to: 2600 }, { a: 0.008, hold: rip, t60: 0.1 }, 'pink');
+  for (let at = 0; at < rip; at += r.range(0.006, 0.017)) {
+    nz(o, r, sr, at, 0.025, r.range(0.35, 0.8), { type: 'bandpass', f: r.range(1400, 3600), to: 900 }, { t60: 0.024 });
+  }
+  nz(o, r, sr, rip, 0.11, 1.3, { type: 'bandpass', f: 640, to: 320 }, { a: 0.003, t60: 0.1 }, 'pink');
+  return finish(o, sr, 0.85);
+};
+
 /** 93.0: a span of masonry coming down: a long roar, the ground's thud, bricks raining for two seconds. */
 const COLLAPSE: Design = (r, sr) => {
   const o = secs(3.2, sr);
@@ -362,4 +383,6 @@ export const DESIGNS: [string, number, Design][] = [
   ['tower_crash', 2, TOWER_CRASH],
   ['splinter', 4, SPLINTER],
   ['tear', 4, TEAR],
+  ['impact_cardboard', 6, CARDBOARD_HIT],
+  ['cardboard_rip', 4, CARDBOARD_RIP],
 ];

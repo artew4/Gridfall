@@ -44,6 +44,16 @@ the particle pools, the procedural sound bank.
    94.0 did the docks: the warehouse's sheet cladding (up to 3.2 m: the signs and catwalks above
    stand) and the office, the pallet racks going over (`Collapse.addRack`), crates, pallets and
    barriers that break whole (`Props.ts`). The containers stand (the map's maze).
+   The port prototype now spans the warehouses, quays and yards. Neon Docks has 22 runs of
+   cardboard dividers (64 sheets) and Old Port has 24 (72 sheets).
+   Each divider consists of independently supported 1.2 m sheets. The first Jackal hit punctures
+   the paper. A second hit in the same 30 cm cell opens a sight line. A cut through three quarters
+   of a row tears off the remaining support. The lower section can become a vault, and removing
+   the foot opens a walkable passage. `scripts/partitioncheck.mjs` checks both directions of all
+   136 passages before destruction, after the cut and on restart. In the two ports' Tactical
+   team modes, `PortBreach` aims ordinary bot rounds at a fresh sighting or sound through
+   cardboard and can cut a route at the foot of a sheet. `scripts/porttactics.mjs` checks that
+   the rifleman spends ammo and crosses the opening. `scripts/portpace.mjs` samples live matches.
 
 Not in scope: a physics engine (Rapier, Ammo: a large cost in the frame for what simple debris
 physics does), a fully destructible map (the frames, floors and decks stand, as in Battlefield).

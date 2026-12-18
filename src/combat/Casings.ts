@@ -6,7 +6,7 @@ import * as THREE from 'three';
   still, and shrink away after 4 s.
 
   Built to cost nothing that grows with play:
-   - one InstancedMesh (one draw call) for every casing in the level;
+   - one InstancedMesh per kind (brass, plus the ports' spent pump hulls);
    - a fixed pool in typed arrays (struct of arrays): spawning writes into the next slot of a ring,
      overwriting the oldest when full — no objects, no arrays grown, no garbage;
    - the floor is looked up twice per casing, never per frame: where its arc will land (predicted from
@@ -60,7 +60,9 @@ export class Casings {
   /** DEV counters. */
   stats = { spawned: 0, recycled: 0, maxAlive: 0 };
 
-  constructor(scene: THREE.Scene, capacity = 256) {
+  private readonly radius: number;
+
+  constructor(scene: THREE.Scene, capacity = 256, kind: 'brass' | 'hull' = 'brass') {
     this.capacity = capacity;
     const f = () => new Float32Array(capacity);
     this.px = f(); this.py = f(); this.pz = f();
@@ -70,11 +72,26 @@ export class Casings {
     this.floor = f(); this.life = f();
     this.bounces = new Uint8Array(capacity);
     this.state = new Uint8Array(capacity);
-    // A 5.56-ish case: 6 mm across, 22 mm long, lying along x.
-    const geo = new THREE.CylinderGeometry(0.006, 0.006, 0.022, 6);
+    // Both rest along x. The pump discards a longer red hull with a brass base.
+    const hull = kind === 'hull';
+    const radius = this.radius = hull ? .009 : .006;
+    const geo = new THREE.CylinderGeometry(radius, radius, hull ? .061 : .022, hull ? 12 : 6, hull ? 8 : 1);
+    if (hull) {
+      const positions = geo.getAttribute('position');
+      const colors = new THREE.BufferAttribute(new Float32Array(positions.count * 3), 3);
+      for (let i = 0; i < positions.count; i++) {
+        const y = positions.getY(i);
+        if (y < -.016) colors.setXYZ(i, .75, .44, .12);
+        else if (y > .03 && geo.getAttribute('normal').getY(i) > .9) colors.setXYZ(i, .02, .006, .004);
+        else colors.setXYZ(i, .47, .015, .009);
+      }
+      geo.setAttribute('color', colors);
+    }
     geo.rotateZ(Math.PI / 2);
-    const brass = new THREE.MeshStandardMaterial({ color: 0xd9a84a, metalness: 1, roughness: 0.28, envMapIntensity: 1.5 });
-    this.mesh = new THREE.InstancedMesh(geo, brass, capacity);
+    const material = new THREE.MeshStandardMaterial(hull
+      ? { vertexColors: true, metalness: .22, roughness: .56 }
+      : { color: 0xd9a84a, metalness: 1, roughness: 0.28, envMapIntensity: 1.5 });
+    this.mesh = new THREE.InstancedMesh(geo, material, capacity);
     this.mesh.count = 0;
     this.mesh.frustumCulled = false;
     this.mesh.matrixAutoUpdate = false;
@@ -111,7 +128,7 @@ export class Casings {
       const f = this.floorAt(x + this.vx[i] * t, z + this.vz[i] * t, y);
       if (Number.isFinite(f)) floor = Math.min(f, y);
     }
-    this.floor[i] = floor + 0.006;
+    this.floor[i] = floor + this.radius;
     this.life[i] = CASING_LIFE;
     this.bounces[i] = 0;
     this.state[i] = loud ? 1 | 16 : 1;
@@ -163,7 +180,7 @@ export class Casings {
             st[i] = (st[i] & ~3) | 2;
             if (this.floorAt) {
               const f = this.floorAt(this.px[i], this.pz[i], this.py[i] + 0.3);
-              if (Number.isFinite(f)) this.floor[i] = f + 0.006;
+              if (Number.isFinite(f)) this.floor[i] = f + this.radius;
             }
             this.py[i] = this.floor[i];
             this.rx[i] = 0;

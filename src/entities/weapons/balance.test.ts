@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { ARMORY, ARMORY_ORDER } from './armory';
 import { falloffAt } from '../../enemies/Projectiles';
-import { gunThemeFor, themedArm } from './theme';
+import { gunMats, gunThemeFor, stripColour, themedArm } from './theme';
 
 /*
   21.0: the asymmetric balance, as arithmetic. A bot has 150 hp; the hitbox multipliers are head 2,
@@ -89,17 +89,25 @@ describe('21.0: the bots carry the same shapes', () => {
 });
 
 describe('21.0: weapon themes', () => {
-  it('maps to themes: Maglev corporate, the neon maps blaster, the Desert desert (81.0), the rest military', () => {
+  it('keeps the blaster, corporate, desert and military finishes on their maps', () => {
     expect(gunThemeFor('maglev')).toBe('corporate');
-    for (const s of ['tokyo', 'neonblock', 'docks']) expect(gunThemeFor(s)).toBe('blaster');
+    for (const s of ['tokyo', 'neonblock']) expect(gunThemeFor(s)).toBe('blaster');
     expect(gunThemeFor('desert')).toBe('desert');
-    for (const s of ['jungle', 'oldport', 'firebase']) expect(gunThemeFor(s)).toBe('military');
+    for (const s of ['jungle', 'firebase']) expect(gunThemeFor(s)).toBe('military');
+  });
+  it('both ports have a non-emissive finish and distinct steel, polymer and cloth', () => {
+    for (const s of ['docks', 'oldport']) expect(gunThemeFor(s)).toBe('port');
+    const mats = gunMats('port');
+    expect(stripColour('port')).toBeNull();
+    expect(mats.glows).toBe(false);
+    expect(mats.steel.metalness).toBeGreaterThan(mats.furniture.metalness);
+    expect(mats.sleeve.roughness).toBeGreaterThan(mats.frame.roughness);
   });
   it('46.0: every gun fires bullets on every map, the player\'s and the bots\'; a themed bot gun is a copy', () => {
     for (const id of ARMORY_ORDER) {
       expect(ARMORY[id].spec.ballistic).toBe('kinetic');
       expect(ARMORY[id].bot.ballistic).toBe('kinetic');
-      for (const t of ['blaster', 'military', 'corporate'] as const) {
+      for (const t of ['blaster', 'military', 'corporate', 'port'] as const) {
         const a = themedArm(ARMORY[id].bot, t);
         expect(a.ballistic).toBe('kinetic');
         expect(a).not.toBe(ARMORY[id].bot);

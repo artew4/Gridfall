@@ -91,7 +91,9 @@ export class Blasts {
     }
     // 91.0: then the walls (the wall that stood between still shielded what was behind it).
     if (s.breach) this.w.breach?.(at, s.breach);
-    this.fx.explosion(at, normal, size);
+    // A breach may have taken the face away. Only put a scorch on a surviving surface.
+    const face = this.col.raycast(c, _dir.copy(normal).negate(), 0.39, _hit);
+    this.fx.explosion(at, normal, size, face);
     this.flash = 1;
     this.light.position.copy(c).addScaledVector(normal, 0.6);
     const ear = this.w.ear();

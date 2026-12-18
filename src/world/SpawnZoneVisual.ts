@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { TeamId } from '../combat/Team';
+import { mulberry32 } from '../core/math';
 
 /*
   31.0, the deployment zones on the map (code only: primitives and canvases, no files).
@@ -11,7 +12,7 @@ import type { TeamId } from '../combat/Team';
     neon        glossy black pad; a soft glow skirt on the street that sinks into the ground fog
     jungle      a mossy pad, the light gone greenish, vines over its edge (all vines one mesh)
     desert      sandstone; dust swirling round the base (one Points for every pad, moved on the GPU)
-    industrial  steel with a hazard-striped rim (a striped canvas round the pad's side)
+    industrial  a weathered steel plate with a narrow illuminated rim and a distant team letter
     glass       a translucent pad, white light, the team's colour in the ring
 
   Draw calls don't grow with the zones: pads, rims, rings, inlays, beams and skirts are InstancedMeshes
@@ -125,11 +126,57 @@ function glowCanvas() {
   return c;
 }
 
+/** Rolled sections, fasteners, chipped warning paint and a stencilled landing mark. */
+function plateTexture() {
+  const c = document.createElement('canvas');
+  c.width = c.height = 512;
+  const g = c.getContext('2d')!, rnd = mulberry32(3401);
+  g.fillStyle = '#606260';
+  g.fillRect(0, 0, 512, 512);
+  g.translate(256, 256);
+  const arc = (r: number, colour: string, width: number, end = 2 * Math.PI) => {
+    g.strokeStyle = colour;
+    g.lineWidth = width;
+    g.beginPath();
+    g.arc(0, 0, r, 0, end);
+    g.stroke();
+  };
+  for (let x = -192; x <= 192; x += 128) {
+    g.fillStyle = '#2c2d2b';
+    g.fillRect(x, -256, 2, 512);
+    g.fillStyle = '#949490';
+    g.fillRect(x + 2, -256, 1, 512);
+  }
+  arc(229, '#363639', 54);
+  arc(227, '#131518', 18);
+  arc(131, '#aaa794', 5);
+  for (let i = 0; i < 32; i++) {
+    g.rotate(Math.PI / 16);
+    arc(209, '#b58c42', 11, .124);
+    g.fillStyle = '#1c1e1f';
+    g.fillRect(243, 0, 5, 6);
+    g.fillStyle = '#818180';
+    g.fillRect(243, 0, 4, 3);
+    if (i % 8 === 0) {
+      g.fillStyle = '#d6d1ba';
+      g.fillRect(86, -7, 72, 14);
+    }
+  }
+  for (let i = 0; i < 21000; i++) {
+    g.fillStyle = rnd() < .5 ? 'rgba(27,25,22,.27)' : 'rgba(192,174,151,.21)';
+    g.fillRect(rnd() * 512 - 256, rnd() * 512 - 256, 1 + rnd() ** 3 * 15, 1 + rnd() * 2);
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  return tex;
+}
+
 const PAD_LOOK: Record<ZoneTheme, { color: number; rough: number; metal: number; opacity?: number }> = {
   neon: { color: 0x0e0e16, rough: 0.25, metal: 0.6 },
   jungle: { color: 0x34442a, rough: 0.9, metal: 0.05 },
   desert: { color: 0x8c7856, rough: 0.95, metal: 0 },
-  industrial: { color: 0x3a3c40, rough: 0.55, metal: 0.7 },
+  industrial: { color: 0xffffff, rough: 0.67, metal: 0.36 },
   glass: { color: 0xe6f2ff, rough: 0.08, metal: 0.1, opacity: 0.45 },
 };
 
@@ -150,7 +197,7 @@ export class SpawnZoneVisual {
   constructor(zones: readonly ZoneLike[], readonly theme: ZoneTheme) {
     this.group.name = 'spawnZones';
     const own = <T extends { dispose(): void }>(x: T) => (this.owned.push(x), x);
-    const jungle = theme === 'jungle', glass = theme === 'glass';
+    const jungle = theme === 'jungle', glass = theme === 'glass', port = theme === 'industrial';
     // The team colours, tinted by the theme (the jungle's light greener; the glass whiter).
     this.base = {
       alpha: new THREE.Color(...TEAM_RGB.alpha).lerp(new THREE.Color(jungle ? 0.45 : 1, jungle ? 1 : 1, jungle ? 0.5 : 1), jungle ? 0.35 : glass ? 0.3 : 0),
@@ -171,7 +218,10 @@ export class SpawnZoneVisual {
     pads.receiveShadow = true;
     placed(pads, zones, H_PAD / 2);
     // Industrial: the hazard stripes round the side.
-    if (theme === 'industrial') {
+    if (port) {
+      padMat.map = own(plateTexture());
+      padMat.bumpMap = padMat.map;
+      padMat.bumpScale = .004;
       const tex = own(new THREE.CanvasTexture(stripesCanvas()));
       tex.wrapS = THREE.RepeatWrapping;
       tex.repeat.set(10, 1);
@@ -180,7 +230,7 @@ export class SpawnZoneVisual {
       placed(band, zones, H_PAD / 2);
     }
     // Per team: the ring, the hex inlay, the beam, the skirt (neon).
-    const ringGeo = own(new THREE.RingGeometry(R_PAD - 0.38, R_PAD - 0.12, 48).rotateX(-Math.PI / 2));
+    const ringGeo = own(new THREE.RingGeometry(R_PAD - (port ? .35 : .38), R_PAD - (port ? .24 : .12), 48).rotateX(-Math.PI / 2));
     const hexGeo = own(new THREE.CircleGeometry(R_PAD - 0.55, 6).rotateX(-Math.PI / 2));
     const beamGeo = own(new THREE.CylinderGeometry(0.025, 0.07, 2.4, 6, 1, true));
     const glowTex = theme === 'neon' ? own(new THREE.CanvasTexture(glowCanvas())) : null;
@@ -195,10 +245,12 @@ export class SpawnZoneVisual {
       const ring = new THREE.InstancedMesh(ringGeo, ringMat, list.length);
       for (let i = 0; i < list.length; i++) ring.setColorAt(i, this.base[team]);
       this.rings.set(team, placed(ring, list, H_PAD + 0.012));
-      const inlay = new THREE.InstancedMesh(hexGeo, own(new THREE.MeshBasicMaterial({ color: this.base[team].clone().multiplyScalar(glass ? 0.6 : 0.28), ...add })), list.length);
-      placed(inlay, list, H_PAD + 0.008);
-      const beam = new THREE.InstancedMesh(beamGeo, own(new THREE.MeshBasicMaterial({ color: this.base[team].clone().multiplyScalar(0.2), side: THREE.DoubleSide, ...add })), list.length);
-      placed(beam, list, H_PAD + 1.2);
+      if (!port) {
+        const inlay = new THREE.InstancedMesh(hexGeo, own(new THREE.MeshBasicMaterial({ color: this.base[team].clone().multiplyScalar(glass ? 0.6 : 0.28), ...add })), list.length);
+        placed(inlay, list, H_PAD + 0.008);
+        const beam = new THREE.InstancedMesh(beamGeo, own(new THREE.MeshBasicMaterial({ color: this.base[team].clone().multiplyScalar(0.2), side: THREE.DoubleSide, ...add })), list.length);
+        placed(beam, list, H_PAD + 1.2);
+      }
       if (glowTex && skirtGeo) {
         const skirt = new THREE.InstancedMesh(skirtGeo, own(new THREE.MeshBasicMaterial({ map: glowTex, color: this.base[team].clone().multiplyScalar(0.22), ...add })), list.length);
         placed(skirt, list, 0.04);
@@ -208,7 +260,13 @@ export class SpawnZoneVisual {
         const tex = own(new THREE.CanvasTexture(letterCanvas(z.id, team)));
         tex.colorSpace = THREE.SRGBColorSpace;
         const s = new THREE.Sprite(own(new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false, opacity: 0.95 })));
-        s.scale.set(1.7, 1.7, 1);
+        const size = port ? 1.25 : 1.7;
+        s.scale.set(size, size, 1);
+        if (port) {
+          s.onBeforeRender = (_, __, camera) => {
+            s.material.opacity = .78 * THREE.MathUtils.smoothstep(camera.position.distanceTo(s.position), 3, 9);
+          };
+        }
         const y = z.centre.y + H_PAD + 3.1;
         s.position.set(z.centre.x, y, z.centre.z);
         this.group.add(s);
@@ -319,7 +377,10 @@ export class SpawnZoneVisual {
 
   /** Each frame: the rings' pulse (two opacities), the letters' bob, the flashes, the dust's clock. */
   update(dt: number, time: number) {
-    for (const [team, mat] of this.ringMats) mat.opacity = 0.62 + 0.22 * Math.sin(time * 2.2 + (team === 'alpha' ? 0 : 1.6));
+    for (const [team, mat] of this.ringMats) {
+      const pulse = Math.sin(time * 2.2 + (team === 'alpha' ? 0 : 1.6));
+      mat.opacity = this.theme === 'industrial' ? .19 + .04 * pulse : .62 + .22 * pulse;
+    }
     for (const sp of this.sprites) sp.s.position.y = sp.y + Math.sin(time * 1.4 + sp.phase) * 0.14;
     for (const [z, t] of this.flashT) {
       const left = Math.max(0, t - dt);

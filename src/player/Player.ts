@@ -1,16 +1,20 @@
 import * as THREE from 'three';
 import type { Input } from '../core/Input';
-import type { CollisionWorld } from '../world/Collision';
+import type { CollisionWorld, RayHit } from '../world/Collision';
 import type { AudioEngine } from '../audio/AudioEngine';
 import { clamp, damp, lerp, Spring } from '../core/math';
 import { KEYS } from '../core/Bindings';
 import { SLIDE, slideStep } from './Slide';
 import { Stamina } from '../combat/Stamina';
-import { Recoil, viewPitch } from './Recoil';
+import { PORT_PACE } from '../combat/PortPace';
+import { Recoil, viewBasis, viewPitch } from './Recoil';
+import { BodyCam } from './BodyCam';
 import type { GunHandling } from '../entities/types';
 import { findLedge, findWindow, MANTLE, mantlePos, mantleStats, mantleTime, WINDOW } from './Mantle';
 
 const WALK = 5.0;
+const _aimRay = new THREE.Vector3();
+const _clearance: RayHit = { dist: 0, point: new THREE.Vector3(), normal: new THREE.Vector3(), surface: 'concrete' };
 const SPRINT = 7.8;
 const JUMP_V = 4.8;
 const GRAVITY = 15;
@@ -35,6 +39,7 @@ const CROUCH_TAP = 0.25;
 const MAX_STEP = 0.15;
 const _probe = new THREE.Vector3();
 const stepStart = new THREE.Vector3();
+const shakeWave = (time: number, f: number, o: number) => Math.sin(time * f + o) * Math.sin(time * f * 0.71 + o * 2.3);
 
 export class Player {
   /**
@@ -90,6 +95,8 @@ export class Player {
    * springs a shot saw a frame late.
    */
   recoil = new Recoil();
+  readonly bodyCam = new BodyCam();
+  tactical = false;
   /** Roll from shots and hits: seen only (a roll doesn't move the aim). */
   kickRoll = new Spring(90, 10);
   landDip = new Spring(160, 14);
@@ -146,6 +153,9 @@ export class Player {
     this.trauma = 0;
     this.recoil.reset();
     this.kickRoll.reset();
+    this.landDip.reset();
+    this.moveAmount = this.sprintFov = 0;
+    this.bodyCam.reset();
     this.mantleT = -1;
     this.mantleK = this.mantleCd = 0;
   }
@@ -175,6 +185,7 @@ export class Player {
     const legs = controls && !this.held;
     this.adsT = clamp(this.adsT + (aim ? dt / this.gun.adsIn : -dt / this.gun.adsOut), 0, 1);
     this.ads = this.adsT * this.adsT * (3 - 2 * this.adsT);
+    const yawBefore = this.yaw, pitchBefore = this.pitch;
     if (controls) {
       // Slower look while aiming: the zoom narrows the view, so the same hand movement stays as precise.
       const sens = SENS * lerp(1, HANDLING.adsSens, this.ads);
@@ -185,8 +196,10 @@ export class Player {
     // is still last frame's). The press also sets the crouch, so the slide ends in a crouch.
     this.slideCd = Math.max(0, this.slideCd - dt);
     const hs0 = Math.hypot(this.vel.x, this.vel.z);
+    const walk = this.tactical ? WALK * PORT_PACE.walk : WALK;
+    const sprint = this.tactical ? SPRINT * PORT_PACE.sprint : SPRINT;
     // 30.0: only out of an active sprint (it was sprinting last frame), and it costs stamina.
-    if (legs && this.alive && !this.sliding && this.sprinting && this.onGround && this.slideCd <= 0 && input.pressed.has(KEYS.crouch) && hs0 >= SPRINT * SLIDE.minEntry && this.stamina.slide()) {
+    if (legs && this.alive && !this.sliding && this.sprinting && this.onGround && this.slideCd <= 0 && input.pressed.has(KEYS.crouch) && hs0 >= sprint * SLIDE.minEntry && this.stamina.slide()) {
       this.startSlide(hs0);
     }
     this.updateCrouch(dt, input, controls);
@@ -214,15 +227,16 @@ export class Player {
     if (this.sliding) this.steerSlide(dt, wx, wz, wl);
     else {
       // 21.0: the gun in hand sets the pace (a pistol carries faster than a shotgun) and what aiming costs.
-      const speed = (this.sprinting ? SPRINT : WALK) * this.gun.move * lerp(1, HANDLING.crouchSpeed, this.crouch) * lerp(1, this.gun.adsMove, this.ads);
-      const accel = this.onGround ? 16 : 3;
+      const speed = (this.sprinting ? sprint : walk) * this.gun.move * lerp(1, HANDLING.crouchSpeed, this.crouch) * lerp(1, this.gun.adsMove, this.ads);
+      // Take a moment to shoulder the weight, but still stop promptly at a corner.
+      const accel = !this.onGround ? 3 : this.tactical && wl > 0 ? PORT_PACE.acceleration : 16;
       this.vel.x = damp(this.vel.x, wx * speed, accel, dt);
       this.vel.z = damp(this.vel.z, wz * speed, accel, dt);
     }
     {
       // 30.0: the pool: drained by the sprint, refilled walking (faster standing or crouched).
       const hs = Math.hypot(this.vel.x, this.vel.z);
-      this.stamina.step(dt, this.sprinting && hs > WALK * 0.8, hs < 0.5 || this.crouch > 0.5);
+      this.stamina.step(dt, this.sprinting && hs > walk * 0.8, hs < 0.5 || this.crouch > 0.5);
     }
     const x0 = this.pos.x, z0 = this.pos.z;
 
@@ -239,13 +253,13 @@ export class Player {
       // A wall eats the momentum: the slide keeps only the speed it actually made.
       const made = Math.hypot(this.pos.x - x0, this.pos.z - z0) / dt;
       if (made < this.slideV * 0.6) this.slideV = made;
-      if (this.slideV <= WALK * HANDLING.crouchSpeed || this.slideT >= SLIDE.maxT || !this.onGround || !this.alive || !controls) this.endSlide();
+      if (this.slideV <= walk * HANDLING.crouchSpeed || this.slideT >= SLIDE.maxT || !this.onGround || !this.alive || !controls) this.endSlide();
     }
-    this.slideK = damp(this.slideK, this.sliding ? Math.min(1, this.slideV / SPRINT) : 0, 10, dt);
+    this.slideK = damp(this.slideK, this.sliding ? Math.min(1, this.slideV / sprint) : 0, 10, dt);
 
     const hs = Math.hypot(this.vel.x, this.vel.z);
     // Sliding: no steps, and the gun reads it as moving (but not as a run).
-    this.moveAmount = this.sliding ? Math.min(1, hs / WALK) * 0.6 : clamp(hs / WALK, 0, 1.6);
+    this.moveAmount = this.sliding ? Math.min(1, hs / walk) * 0.6 : clamp(hs / walk, 0, 1.6);
     if (this.onGround && hs > 0.5 && !this.sliding) {
       this.bobPhase += hs * dt * 1.75;
       const idx = Math.floor(this.bobPhase / Math.PI);
@@ -268,6 +282,9 @@ export class Player {
     this.eyeY = damp(this.eyeY, this.pos.y + this.eyeHeight, 18, dt);
     // 57.0: diving through a window, the eyes pass under its lintel.
     if (this.mantling && this.eyeY > this.mantleCap) this.eyeY = this.mantleCap;
+    if (this.bodyCam.enabled || this.bodyCam.blend) {
+      this.bodyCam.update(this, dt, time, this.yaw - yawBefore, this.pitch - pitchBefore, this.pos.x - x0, this.pos.z - z0);
+    }
   }
 
   /** The body's step: the jump, gravity, the sub-stepped collision, the landing. */
@@ -290,6 +307,7 @@ export class Player {
       this.audio.jump?.();
     }
     this.vel.y -= GRAVITY * dt;
+    const impactSpeed = -this.vel.y; // Floor contact zeros the vertical velocity below.
     // Sub-stepped so no step moves the body more than MAX_STEP: at 20–30 FPS a sprint covers
     // 0.26–0.39 m per frame, enough to cross a thin wall's centre and be pushed out the far side.
     const travel = Math.hypot(this.vel.x, this.vel.y, this.vel.z) * dt;
@@ -344,6 +362,7 @@ export class Player {
     if (this.pos.y <= ground) {
       if (!this.wasOnGround && this.fallSpeed > 3) {
         this.landDip.impulse(-Math.min(this.fallSpeed, 8) * 0.25);
+        this.bodyCam.land(Math.min(impactSpeed, 8));
         this.audio.land(this.floorSound());
         // Only genuinely long falls hurt (none of the district's drops do; high parapets guard the rest).
         const drop = this.peakY - ground;
@@ -417,6 +436,7 @@ export class Player {
     this.peakY = this.pos.y;
     this.fallSpeed = 0;
     this.landDip.impulse(-0.5);
+    this.bodyCam.land(2);
     this.audio.footstep(0.8, this.floorSound());
   }
 
@@ -508,7 +528,7 @@ export class Player {
 
   /** 39.0: the screen shake's share of the view (rad): trauma squared, two noisy sines. */
   private shake(time: number, f: number, o: number) {
-    return Math.sin(time * f + o) * Math.sin(time * f * 0.71 + o * 2.3) * 0.03 * this.trauma * this.trauma;
+    return shakeWave(time, f, o) * 0.03 * this.trauma * this.trauma;
   }
 
   /**
@@ -528,29 +548,49 @@ export class Player {
 
   applyCamera(cam: THREE.PerspectiveCamera, time: number, dt = 1 / 60, adsZoom = 1) {
     // Aiming steadies the head: bob and shake fade with the sights up.
-    const steady = 1 - 0.8 * this.ads;
-    const bobAmt = (this.onGround ? Math.min(this.moveAmount, 1.4) : 0) * steady * (1 - this.slideK);
+    const rig = this.bodyCam;
+    const steady = 1 - lerp(0.8, 1, rig.blend) * this.ads;
+    const steps = this.onGround ? Math.min(this.moveAmount, 1.4) : 0;
+    const bobAmt = lerp(steps, rig.stride, rig.blend) * steady * (1 - this.slideK) * (1 - rig.portBlend);
     const bobY = Math.abs(Math.sin(this.bobPhase)) * 0.045 * bobAmt;
-    const bobX = Math.cos(this.bobPhase) * 0.025 * bobAmt;
+    const bobX = Math.cos(this.bobPhase) * 0.025 * bobAmt + rig.side;
     const t2 = this.trauma * this.trauma;
-    const sh = (f: number, o: number) => Math.sin(time * f + o) * Math.sin(time * f * 0.71 + o * 2.3);
+    const c = Math.cos(this.yaw), s = Math.sin(this.yaw);
     cam.position.set(
-      this.pos.x + Math.cos(this.yaw) * bobX + sh(37, 1) * 0.05 * t2,
-      this.eyeY + bobY - 0.03 * bobAmt + this.landDip.value * 0.25 + sh(41, 2) * 0.05 * t2,
-      this.pos.z - Math.sin(this.yaw) * bobX,
+      this.pos.x + c * bobX - s * rig.forward + shakeWave(time, 37, 1) * 0.05 * t2,
+      this.eyeY + rig.lift + bobY - 0.03 * bobAmt + this.landDip.value * 0.25 * (1 - rig.portBlend) + shakeWave(time, 41, 2) * 0.05 * t2,
+      this.pos.z - s * bobX - c * rig.forward,
     );
+    if (this.mantling) cam.position.y = Math.min(cam.position.y, this.mantleCap);
     cam.rotation.order = 'YXZ';
+    const pitch = this.viewPitch(time), yaw = this.viewYaw(time);
     cam.rotation.set(
-      this.viewPitch(time),
-      this.viewYaw(time),
-      this.kickRoll.value * 0.05 + Math.cos(this.bobPhase) * 0.006 * bobAmt + sh(23, 5) * 0.04 * t2 + this.slideK * SLIDE.roll + this.mantleK * MANTLE.roll * this.mantleSide,
+      clamp(pitch + rig.mountPitch, -1.55, 1.55),
+      yaw + rig.mountYaw,
+      this.kickRoll.value * 0.05 + Math.cos(this.bobPhase) * 0.006 * bobAmt + rig.roll + shakeWave(time, 23, 5) * 0.04 * t2 + this.slideK * SLIDE.roll + this.mantleK * MANTLE.roll * this.mantleSide,
     );
+    // Tags, shots and throw origins read this pose before the renderer runs.
+    cam.updateMatrixWorld();
     // ADS: the FOV follows the eased blend directly (no second smoothing on top, so no lag behind the
     // gun); sprint and punch are added and damped with the real frame time (3.x used a fixed 1/60 s).
-    const zoomed = Player.FOV * lerp(1, adsZoom, this.ads);
     this.sprintFov = damp(this.sprintFov, (this.sprinting ? 6 : 0) + this.slideK * SLIDE.fov, 8, dt);
-    // 39.0: the shot's punch on top at once (it was eased in through the sprint's smoothing).
-    cam.fov = zoomed + this.sprintFov + this.recoil.fov;
+    this.applyFov(cam, adsZoom);
+    if (rig.portBlend) {
+      viewBasis(pitch, yaw, _aimRay);
+      rig.clearance = this.col.raycast(cam.position, _aimRay, 1, _clearance)?.dist ?? 1;
+      _aimRay.transformDirection(cam.matrixWorldInverse);
+      const proj = cam.projectionMatrix.elements;
+      rig.aimX = _aimRay.x * proj[0] / -_aimRay.z;
+      rig.aimY = _aimRay.y * proj[5] / -_aimRay.z;
+    } else rig.aimX = rig.aimY = 0;
+  }
+
+  /** Can be refreshed after a shot without advancing movement or changing the shot's view axis. */
+  applyFov(cam: THREE.PerspectiveCamera, adsZoom: number) {
+    const rig = this.bodyCam;
+    const zoomed = Player.FOV * lerp(1, adsZoom, this.ads) + 16 * rig.weight + 9 * rig.portBlend * this.ads;
+    // The port mount absorbs recoil mechanically. Keep its projection fixed during a shot.
+    cam.fov = zoomed + this.sprintFov + (rig.portBlend ? 0 : this.recoil.fov);
     cam.updateProjectionMatrix();
   }
 }
